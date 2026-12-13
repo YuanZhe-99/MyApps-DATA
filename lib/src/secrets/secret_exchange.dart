@@ -94,17 +94,32 @@ class SecretExchangeOutcome {
 class SecretExchange {
   /// Purpose: Create an exchange over [store].
   /// Inputs: [store] the local secrets file; optional [clientFactory] building
-  /// the WebDAV client (tests inject one over a fake server).
+  /// the WebDAV client; optional [rejectUnparseableRemote] (fail rather than
+  /// overwrite a corrupt remote secrets file); optional
+  /// [requireStrongEtagOnUpdate] (refuse unguarded PUT when an existing remote
+  /// file lacks a strong ETag).
   /// Returns: A new [SecretExchange].
   /// Side effects: None.
-  /// Notes: The remote file name is [SecretStore.fileName].
+  /// Notes: The remote file name is [SecretStore.fileName]. Both strict knobs
+  /// default to false to preserve existing behavior while letting callers opt
+  /// into fail-closed protection.
   SecretExchange({
     required this.store,
+    this.rejectUnparseableRemote = false,
+    this.requireStrongEtagOnUpdate = false,
     WebDavClient Function(WebDAVConfig config)? clientFactory,
   }) : _clientFactory = clientFactory ?? WebDavClient.new;
 
   /// The local secrets file.
   final SecretStore store;
+
+  /// Whether an existing unparseable remote secrets file fails the sync
+  /// exchange instead of being treated as absent.
+  final bool rejectUnparseableRemote;
+
+  /// Whether updating an existing remote secrets file requires a strong ETag
+  /// for conditional `If-Match` protection.
+  final bool requireStrongEtagOnUpdate;
 
   /// Builds the WebDAV client for one exchange.
   final WebDavClient Function(WebDAVConfig config) _clientFactory;
@@ -114,7 +129,7 @@ class SecretExchange {
   /// device accepts for plain HTTP; [mode].
   /// Returns: A [SecretExchangeOutcome]; never throws.
   /// Side effects: Network I/O and possibly a local write, as described per
-  /// mode below.
+  /// mode below. Closes any owned HTTP client in `finally`.
   /// Notes: A refused endpoint makes no request in either direction. The
   /// local read, merge and write run under [SecretStore.withLock], and no
   /// network call is made while it is held. A local I/O error fails the
@@ -134,8 +149,8 @@ class SecretExchange {
         verdict: verdict,
       );
     }
+    final client = _clientFactory(config);
     try {
-      final client = _clientFactory(config);
       return switch (mode) {
         SecretExchangeMode.sync => await _sync(client, verdict),
         SecretExchangeMode.forceUpload => await _forceUpload(client, verdict),
@@ -150,6 +165,8 @@ class SecretExchange {
         verdict: verdict,
         error: '$error',
       );
+    } finally {
+      client.close();
     }
   }
 
@@ -158,8 +175,9 @@ class SecretExchange {
   /// Returns: The outcome.
   /// Side effects: GET, locked merge and local write, conditional PUT; on
   /// HTTP 412 one more GET, locked re-merge and conditional PUT.
-  /// Notes: Internal helper. A remote file that does not parse is treated as
-  /// absent. A failed re-read after 412 fails without uploading.
+  /// Notes: Internal helper. Respects [rejectUnparseableRemote] and
+  /// [requireStrongEtagOnUpdate] when enabled. A failed re-read after 412
+  /// fails without uploading.
   Future<SecretExchangeOutcome> _sync(
     WebDavClient client,
     EndpointVerdict verdict,
@@ -168,7 +186,16 @@ class SecretExchange {
     if (remote.status == RemoteFileStatus.error) {
       return _failed(verdict, remote.error);
     }
-    final theirs = _parse(remote) ?? SecretsDocument();
+    final parsedRemote = _parse(remote);
+    if (remote.status == RemoteFileStatus.found &&
+        parsedRemote == null &&
+        rejectUnparseableRemote) {
+      return _failed(
+        verdict,
+        '${store.fileName}: remote content is not valid',
+      );
+    }
+    final theirs = parsedRemote ?? SecretsDocument();
 
     final step = await store.withLock(() async {
       final local = await store.loadForWrite();
@@ -191,10 +218,22 @@ class SecretExchange {
       return _synced(verdict, merged, downloaded: step.changed);
     }
 
+    final firstStrongEtag = WebDavClient.strongEtag(remote.etag);
+    if (requireStrongEtagOnUpdate &&
+        remote.status == RemoteFileStatus.found &&
+        firstStrongEtag == null) {
+      return _failed(
+        verdict,
+        '${store.fileName}: remote lacks a strong ETag for safe conditional update',
+        downloaded: step.changed,
+        document: merged,
+      );
+    }
+
     var result = await client.upload(
       store.fileName,
       encodeSecretsDocument(merged),
-      ifMatchEtag: WebDavClient.strongEtag(remote.etag),
+      ifMatchEtag: firstStrongEtag,
       ifNoneMatchAll: remote.status == RemoteFileStatus.notFound,
     );
     if (!result.is412) {
@@ -218,7 +257,18 @@ class SecretExchange {
         document: merged,
       );
     }
-    final theirsAgain = _parse(again) ?? SecretsDocument();
+    final parsedAgain = _parse(again);
+    if (again.status == RemoteFileStatus.found &&
+        parsedAgain == null &&
+        rejectUnparseableRemote) {
+      return _failed(
+        verdict,
+        '${store.fileName}: remote content is not valid',
+        downloaded: step.changed,
+        document: merged,
+      );
+    }
+    final theirsAgain = parsedAgain ?? SecretsDocument();
     final rebased = await store.withLock(() async {
       final current = await store.loadForWrite();
       final next = mergeSecretsDocuments(
@@ -228,10 +278,21 @@ class SecretExchange {
       if (!_same(current, next)) await store.saveQuiet(next);
       return next;
     });
+    final secondStrongEtag = WebDavClient.strongEtag(again.etag);
+    if (requireStrongEtagOnUpdate &&
+        again.status == RemoteFileStatus.found &&
+        secondStrongEtag == null) {
+      return _failed(
+        verdict,
+        '${store.fileName}: remote lacks a strong ETag for safe conditional update',
+        downloaded: true,
+        document: rebased,
+      );
+    }
     result = await client.upload(
       store.fileName,
       encodeSecretsDocument(rebased),
-      ifMatchEtag: WebDavClient.strongEtag(again.etag),
+      ifMatchEtag: secondStrongEtag,
       ifNoneMatchAll: again.status == RemoteFileStatus.notFound,
     );
     if (result.error != null) {

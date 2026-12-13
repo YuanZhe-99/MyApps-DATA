@@ -95,6 +95,25 @@ retains earlier writes when a later module fails.
 ## Local state
 
 `loadConfig` applies `defaultRemotePath` only when the key is missing/null; an explicit empty path
-remains the WebDAV account root. Config JSON stays compact. Base reads swallow errors as no-base;
-writes use P2.4 atomic replacement. `consumeLocalDataChanged` is read-and-reset and means "changed
-since last consume," not only the most recent operation.
+remains the WebDAV account root. Config JSON stays compact. `consumeLocalDataChanged` is
+read-and-reset and means "changed since last consume," not only the most recent operation.
+
+## 1.2.0 stability additions
+
+- New public types & methods: `RecoveryPointHook`, `ConfigLoadStatus`/`ConfigLoadResult`
+  (`loadConfigDetailed`), `BaseSnapshotStatus`/`BaseSnapshotRead`, `MassDeletionPolicy`,
+  `cancelCurrentSync`, `checkConnection`, `readPersistedState`, `readPersistedConflicts`,
+  `readDiagnostics`. `EngineSyncResult` adds `errorCategory`, `retryAfter`, `hasUncertainWrites`,
+  `hasDataAnomaly`, and `isPartialSuccess`; `EnginePendingModule` records snapshot digests/ETag/
+  endpoint/epoch.
+- Unified coordination: `sync`, `finalizePendingSync`, `forceUpload`, and `forceDownload` share
+  `SyncOperationCoordinator` (plus optional `.sync_base/process.lock`). `saveConfig`/`deleteConfig`
+  bump `configGeneration` when the endpoint changes or auto-sync is disabled.
+- Crash recovery & safety: persists `SyncJournalEntry` checkpoints, isolates `.sync_base` across
+  endpoints (`SyncEndpointIdentity`), reconciles uncertain writes by SHA-256, uses Nextcloud
+  Chunking v2 automatically on `/remote.php/dav/files/` URLs (`SafeUploadStrategy`), enforces
+  strict `(clientId, token)` lock ownership + heartbeat abort + server clock skew + deferred lock
+  release, validates all module paths (`DataModule.validate`), protects concurrent local creates/
+  edits with bounded re-merges, verifies/re-merges conflicts on finalize, blocks abnormal mass
+  deletions/multi-module 404/corrupted bases, runs two-phase validated `forceDownload` with
+  rollback, checks image integrity, and fires optional `onCreateRecoveryPoint` hooks.

@@ -1,5 +1,79 @@
 # Changelog
 
+## 1.2.0 - 2026-12-13
+
+Auto-sync stability, crash recovery, conflict safety, and transport hardening (inspired by
+Nextcloud-MyGo's sync reliability patterns). Full backward compatibility with existing builds,
+remote WebDAV layout, `.lock` schema, local formats, and consumer facades (I1–I10); all 36 golden
+fixtures remain byte-identical.
+
+Highlights
+
+- **Unified operation coordination & cancellation (`lib/src/webdav/sync_coordinator.dart`)**:
+  - `SyncOperationCoordinator` serializes `sync`, `finalizePendingSync`, `forceUpload`,
+    `forceDownload`, `BackupEngine.restoreBackup`, and `ZipTransfer.importZip` per canonical
+    storage directory without changing any app facade signature (I7).
+  - `BackupEngine.restoreBackup` and `ZipTransfer.importZip` cancel and drain active syncs before
+    writing and invalidate stale sync journals/pending conflicts afterwards.
+  - Added `SyncCancellationToken`, `SyncCancelledException`, configuration-epoch tracking
+    (`configGeneration`), per-module write serialization (`runModuleWrite`), and best-effort OS
+    advisory process locking (`.sync_base/process.lock`).
+- **Persistent sync journal, endpoint isolation & diagnostics (`lib/src/webdav/sync_journal.dart`)**:
+  - `SyncJournalStore` persists active transactions (`.sync_base/sync_journal.json`), staged merged
+    payloads (`.sync_base/staging/`), unresolved conflict summaries
+    (`.sync_base/pending_conflicts.json`), device-local sync health & dirty generations
+    (`.sync_base/sync_state.json`), and a privacy-safe bounded diagnostic ring log
+    (`.sync_base/sync_diag.jsonl`).
+  - `SyncEndpointIdentity` isolates `.sync_base/<module>.json` snapshots across server/account/path
+    switches under `.sync_base/endpoints/<fingerprint>/` while adopting pre-1.2.0 bases seamlessly.
+- **Safe remote replacement & uncertain-write reconciliation (`WebDavClient` / `WebDavSyncEngine`)**:
+  - `SafeUploadStrategy.nextcloudChunkingAuto` (default) automatically uses Nextcloud Chunking NG v2
+    (`MKCOL /dav/uploads/<user>/<id>`, `PUT`, atomic `MOVE`) when replacing existing non-empty files
+    on `/remote.php/dav/files/<user>` endpoints, with automatic fallback if unsupported;
+    `SafeUploadStrategy.stagedMove` provides sibling temp+`MOVE` replacement for generic WebDAV.
+  - Uncertain write failures (timeouts, mid-transfer disconnects, HTTP 408/502/503/504) are
+    persisted in the journal and reconciled via remote SHA-256 verification before retrying or
+    failing.
+  - Optional `conditionalDataUploads` (`If-Match`/`If-None-Match` with automatic HTTP 412 re-merge)
+    and `conditionalImageUploads` (`If-None-Match: *` collision check).
+  - Owned `http.Client` instances are reused per session, closed in `finally`, and actively aborted
+    on cancellation or request timeout.
+  - Proper namespace-aware PROPFIND XML parsing (`parsePropfindMultistatus`) with body-read timeout
+    and 4 MiB response cap, safe URI segment encoding (`buildRequestUri`), HTTP `Date` clock-skew
+    adjustment, and `Retry-After` / error taxonomy (`SyncErrorCategory`).
+- **Lock-lease ownership, conflict re-merge & data guardrails (`WebDavSyncEngine`)**:
+  - Strict `(clientId, token)` lock ownership blocks even same-`clientId` active foreign sessions;
+    lock heartbeat loss aborts in-flight uploads immediately; monotonic stopwatch detects
+    sleep/suspend lease expiry; weak-ETag lock writes perform post-write ownership verification;
+    failed `.lock` DELETE defers cleanup in the journal.
+  - `finalizePendingSync` enforces complete user choices, joins unified mutual exclusion, and
+    re-merges if local or remote changed while conflict dialogs were open (preserving newly added
+    records and aborting if a conflicted record itself mutated again).
+  - Mandatory `DataModule.validate` runs across all sync, finalize, force-upload, and two-phase
+    force-download paths; `forceDownload` validates every module before touching disk with rollback
+    on write failure.
+  - `MassDeletionPolicy` blocks sudden empty remote datasets, abnormal mass deletions, and
+    multi-module remote 404 disappearances; corrupted `.sync_base` snapshots abort safely instead
+    of falling back to no-base LWW.
+  - Image sync rejects empty downloads, re-downloads zero-byte local files, supports optional magic
+    header validation (`validateImageHeaders`), distinguishes 404 vs 5xx listing errors in
+    `forceUpload`, and tracks failed images for compensation.
+  - Optional `onCreateRecoveryPoint` hook fires before high-risk operations.
+- **Auto-sync scheduler hardening (`AutoSyncScheduler`)**:
+  - Dirty-generation tracking (`dirtyGeneration` / `completedGeneration`) ensures saves during an
+    in-flight sync always trigger one coalesced follow-up sync.
+  - Bounded `maxDebounceWait` (default 3m) prevents continuous writes from starving sync.
+  - Optional persistent state storage, `stop()` epoch cancellation (`onCancelSync`), `drain()`,
+    task-level exponential backoff honoring `Retry-After`, `notifyNetworkRestored()` /
+    `connectivityStream` with flap debounce, and per-listener exception isolation.
+- **Merge & secret-channel hardening**:
+  - `mergeRecords` rejects duplicate/empty IDs (`DuplicateRecordIdException`), adds
+    `canonicalJsonValue`/`canonicalJsonEncode`, supports semantic `contentEquals` (catching clock
+    rollbacks), and optional strict `conflictOnNoBaseDivergence` and `conflictOnDeleteModify`
+    (`RecordDeletionConflict`).
+  - `SecretExchange` closes owned HTTP clients and adds opt-in `rejectUnparseableRemote` and
+    `requireStrongEtagOnUpdate` fail-closed guards.
+
 ## 1.1.0 - 2026-10-06
 
 WebDAV first-enable privacy notice support. No wire-format, remote-layout, `.lock` or

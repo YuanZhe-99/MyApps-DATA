@@ -16,22 +16,33 @@ checks accept 207 and 404. Configuration round trips preserve unknown keys.
 
 Remote `.lock` and local `.sync_base/upload_lock.json` state coordinate uploads.
 Defaults are a 60-second TTL and 20-second heartbeat. Conditional lock writes use
-ETags and do not retry; callers retain ownership and stale-lock checks.
+ETags and do not retry; callers enforce strict `(clientId, token)` ownership,
+server-clock-skew-aware expiry, monotonic lease checks, heartbeat lock-loss
+abort, post-write verification when strong ETags are absent, and deferred
+`.lock` cleanup on failed release (1.2.0).
 
 ## C. Directory parsing
 
-PROPFIND parsing accepts namespaced and unprefixed href elements with
-`<(?:\w+:)?href>`. Failure remains distinguishable from an empty listing.
+PROPFIND parsing uses a namespace- and entity-aware multistatus XML parser
+(`parsePropfindMultistatus`) checking `<resourcetype><collection/></resourcetype>`
+and per-propstat HTTP statuses, with body-read timeout and a 4 MiB response cap.
+Failure (`error`) and missing directory (`notFound`) remain distinguishable from
+an empty listing.
 
 ## D. Retry policy
 
 Transient failures and server errors receive at most two extra attempts with
 1-second and 2-second backoff. Client errors and lock writes do not retry.
+Uncertain write failures (timeouts, mid-transfer disconnects, 408/502/503/504)
+reconcile remote content by SHA-256 before failing or retrying.
 
 ## E. Record merge
 
-The generic three-way merge accepts domain callbacks and optional unknown-field
-preservation. Identical serialized content suppresses unnecessary conflicts.
+The generic three-way merge accepts domain callbacks, optional unknown-field
+preservation, duplicate/empty ID rejection (`DuplicateRecordIdException`),
+optional semantic `contentEquals` (catching clock rollbacks and key-order
+differences), and optional strict `conflictOnNoBaseDivergence` /
+`conflictOnDeleteModify` modes (defaulting to the pinned §E4 semantics below).
 Domain-specific composite-key merges remain application-owned.
 
 ### E4. Record deletion semantics
@@ -56,18 +67,28 @@ preservation occurs during merge or before upload.
 
 ## G. Sync orchestration
 
-The ordered module registry supplies files, validation, merge, referenced images
-and transforms. Sync maintains base snapshots, explicit pending conflicts and a
-sticky local-change signal. Finalization re-downloads remote data before upload.
-Download errors are collected per file by default; fail-fast is configurable.
-Images synchronize additively and only when referenced. Module callbacks own
-display names, JSON formatting and determinate upload progress selection.
+The ordered module registry supplies files, validation, merge, referenced images,
+optional record counters, and transforms. Sync maintains endpoint-isolated base
+snapshots, a persistent crash-recovery transaction journal, explicit pending
+conflicts (persisted across restarts), mass-deletion/multi-module-404 guardrails,
+mandatory validation across all paths, safe remote replacement (Nextcloud
+Chunking NG v2 automatically on `/remote.php/dav/files/` endpoints and optional
+staged `MOVE`), unified per-directory mutual exclusion across sync/finalize/
+force/restore/import, and a sticky local-change signal. Finalization validates
+complete user choices, re-downloads remote data, and re-merges if local or
+remote changed during review. Force download validates every module before
+writing with rollback on failure. Images synchronize additively with integrity
+checks and failure tracking.
 
 ## H. Auto-sync scheduling
 
-The scheduler handles start, resume, periodic and debounced-save triggers with an
-in-flight guard. Start, resume and periodic sync cancel pending save debounce.
-Applications supply resume and periodic hooks, reload behavior and backup triggers.
+The scheduler handles start, resume, periodic, connectivity-restore, and
+debounced-save triggers with dirty-generation tracking (`dirtyGeneration`/
+`completedGeneration`), a 3-minute `maxDebounceWait` ceiling, epoch-safe `stop()`
+and `drain()`, task-level exponential backoff honoring `Retry-After`, optional
+persisted state, and per-listener exception isolation. Start, resume, and
+periodic sync cancel pending save debounce. Applications supply resume and
+periodic hooks, reload behavior, and backup triggers.
 
 ## I. Base snapshots
 

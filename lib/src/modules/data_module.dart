@@ -92,6 +92,15 @@ typedef ModulePreUploadTransform =
 /// current app image-extraction behavior.
 typedef ModuleImageReferences = Set<String> Function(String json);
 
+/// Purpose: Count domain records inside one module JSON payload for abnormal
+/// mass-deletion protection.
+/// Inputs: [json] raw module JSON string.
+/// Returns: Number of domain records, or null when not applicable.
+/// Side effects: None.
+/// Notes: Optional; when omitted, the sync engine falls back to counting
+/// elements in top-level JSON lists of record objects.
+typedef ModuleRecordCounter = int? Function(String json);
+
 /// Why a module payload is being prepared for local write and upload.
 enum ModuleWriteReason { merge, finalize }
 
@@ -221,6 +230,7 @@ class DataModule {
     this.postMergeTransform,
     this.preUploadTransform,
     this.referencedImages,
+    this.recordCount,
     this.indexMergedUploadProgress = true,
   });
 
@@ -244,6 +254,9 @@ class DataModule {
 
   /// Optional referenced-image extractor.
   final ModuleImageReferences? referencedImages;
+
+  /// Optional domain record counter for mass-deletion anomaly detection.
+  final ModuleRecordCounter? recordCount;
 
   /// Whether merged uploads report their registry index and total.
   ///

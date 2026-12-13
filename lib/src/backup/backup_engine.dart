@@ -22,6 +22,8 @@ import 'package:path/path.dart' as p;
 import '../modules/data_module.dart';
 import '../storage/atomic_io.dart';
 import '../storage/storage_adapter.dart';
+import '../webdav/sync_coordinator.dart';
+import '../webdav/sync_journal.dart';
 import '../webdav/webdav_config.dart';
 
 /// Purpose: Supply the current time to the backup engine.
@@ -537,110 +539,137 @@ class BackupEngine {
     File file, {
     Set<String>? moduleKeys,
   }) async {
-    var wrote = false;
-    var missingImages = 0;
-
-    // I5: disable auto-sync before the first write; if even that fails the
-    // restore must not run with auto-sync possibly still enabled.
-    final bool hadAutoSync;
+    final Directory appDir;
     try {
-      final config = await _loadWebDavConfig();
-      hadAutoSync = config != null && config.isConfigured && config.autoSync;
-      if (hadAutoSync) {
-        await _saveWebDavConfig(config.copyWith(autoSync: false));
-      }
+      appDir = await storage.getAppDir();
     } catch (_) {
       return const RestoreResult(ok: false, wroteAnything: false);
     }
 
-    RestoreResult result;
-    try {
-      final raw = await file.readAsString();
+    // P1-20: Cancel and drain any in-flight sync on this directory before
+    // toggling auto-sync or replacing files so an older background sync cannot
+    // overwrite the restored data.
+    return SyncOperationCoordinator.forDirectory(appDir)
+        .runExclusiveAfterDraining(SyncOperationKind.backupRestore, () async {
+          var wrote = false;
+          var missingImages = 0;
 
-      final bundle = jsonDecode(raw) as Map<String, dynamic>;
-      final appDir = await storage.getAppDir();
-
-      // Validate every selected payload before writing any file.
-      final writes = <String, String>{};
-      for (final module in modules.modules) {
-        if (moduleKeys != null && !moduleKeys.contains(module.moduleId)) {
-          continue;
-        }
-        if (!bundle.containsKey(module.fileName)) continue;
-        final content = bundle[module.fileName] as String;
-        module.validate(content);
-        writes[module.fileName] = content;
-      }
-
-      for (final entry in writes.entries) {
-        await atomicWriteString(
-          File(p.join(appDir.path, entry.key)),
-          entry.value,
-        );
-        wrote = true;
-      }
-
-      // Restore images: v2 blob references first, then legacy inline base64.
-      final restoreImages =
-          !syntheticImagesModule ||
-          moduleKeys == null ||
-          moduleKeys.contains(imagesModuleId);
-      if (restoreImages) {
-        final imagesDir = Directory(p.join(appDir.path, _imagesDirName));
-        if (!await imagesDir.exists()) {
-          await imagesDir.create(recursive: true);
-        }
-        final refs = bundle['_imageRefs'];
-        if (refs is Map<String, dynamic>) {
-          final blobDir = await _getBlobDir();
-          for (final e in refs.entries) {
-            final baseName = _safeImageBasename(e.key);
-            final blobName = e.value;
-            if (baseName == null || blobName is! String) continue;
-            final blobFile = File(p.join(blobDir.path, p.basename(blobName)));
-            if (!await blobFile.exists()) {
-              // Blob store incomplete (e.g. bundle copied without blobs);
-              // count it so the UI can warn instead of silently dropping.
-              missingImages += 1;
-              continue;
+          // I5: disable auto-sync before the first write; if even that fails
+          // the restore must not run with auto-sync possibly still enabled.
+          final bool hadAutoSync;
+          try {
+            final config = await _loadWebDavConfig();
+            hadAutoSync =
+                config != null && config.isConfigured && config.autoSync;
+            if (hadAutoSync) {
+              await _saveWebDavConfig(config.copyWith(autoSync: false));
             }
-            await atomicWriteBytes(
-              File(p.join(imagesDir.path, baseName)),
-              await blobFile.readAsBytes(),
-            );
-            wrote = true;
+          } catch (_) {
+            return const RestoreResult(ok: false, wroteAnything: false);
           }
-        } else if (bundle.containsKey('_images')) {
-          final imagesMap = bundle['_images'] as Map<String, dynamic>;
-          for (final e in imagesMap.entries) {
-            final baseName = _safeImageBasename(e.key);
-            if (baseName == null || e.value is! String) continue;
-            await atomicWriteBytes(
-              File(p.join(imagesDir.path, baseName)),
-              base64Decode(e.value as String),
+
+          RestoreResult result;
+          try {
+            final raw = await file.readAsString();
+
+            final bundle = jsonDecode(raw) as Map<String, dynamic>;
+
+            // Validate every selected payload before writing any file.
+            final writes = <String, String>{};
+            for (final module in modules.modules) {
+              if (moduleKeys != null &&
+                  !moduleKeys.contains(module.moduleId)) {
+                continue;
+              }
+              if (!bundle.containsKey(module.fileName)) continue;
+              final content = bundle[module.fileName] as String;
+              module.validate(content);
+              writes[module.fileName] = content;
+            }
+
+            for (final entry in writes.entries) {
+              await atomicWriteString(
+                File(p.join(appDir.path, entry.key)),
+                entry.value,
+              );
+              wrote = true;
+            }
+
+            // Restore images: v2 blob references first, then legacy inline
+            // base64.
+            final restoreImages =
+                !syntheticImagesModule ||
+                moduleKeys == null ||
+                moduleKeys.contains(imagesModuleId);
+            if (restoreImages) {
+              final imagesDir = Directory(p.join(appDir.path, _imagesDirName));
+              if (!await imagesDir.exists()) {
+                await imagesDir.create(recursive: true);
+              }
+              final refs = bundle['_imageRefs'];
+              if (refs is Map<String, dynamic>) {
+                final blobDir = await _getBlobDir();
+                for (final e in refs.entries) {
+                  final baseName = _safeImageBasename(e.key);
+                  final blobName = e.value;
+                  if (baseName == null || blobName is! String) continue;
+                  final blobFile = File(
+                    p.join(blobDir.path, p.basename(blobName)),
+                  );
+                  if (!await blobFile.exists()) {
+                    // Blob store incomplete (e.g. bundle copied without blobs);
+                    // count it so the UI can warn instead of silently dropping.
+                    missingImages += 1;
+                    continue;
+                  }
+                  await atomicWriteBytes(
+                    File(p.join(imagesDir.path, baseName)),
+                    await blobFile.readAsBytes(),
+                  );
+                  wrote = true;
+                }
+              } else if (bundle.containsKey('_images')) {
+                final imagesMap = bundle['_images'] as Map<String, dynamic>;
+                for (final e in imagesMap.entries) {
+                  final baseName = _safeImageBasename(e.key);
+                  if (baseName == null || e.value is! String) continue;
+                  await atomicWriteBytes(
+                    File(p.join(imagesDir.path, baseName)),
+                    base64Decode(e.value as String),
+                  );
+                  wrote = true;
+                }
+              }
+            }
+
+            if (wrote) {
+              try {
+                await const SyncJournalStore().invalidateAfterLocalReplace(
+                  appDir,
+                  'backupRestore',
+                  _clock().toUtc(),
+                );
+              } catch (_) {}
+            }
+
+            result = RestoreResult(
+              ok: true,
+              wroteAnything: wrote,
+              missingImages: missingImages,
             );
-            wrote = true;
+          } catch (_) {
+            result = RestoreResult(
+              ok: false,
+              wroteAnything: wrote,
+              missingImages: missingImages,
+            );
           }
-        }
-      }
 
-      result = RestoreResult(
-        ok: true,
-        wroteAnything: wrote,
-        missingImages: missingImages,
-      );
-    } catch (_) {
-      result = RestoreResult(
-        ok: false,
-        wroteAnything: wrote,
-        missingImages: missingImages,
-      );
-    }
-
-    if (!result.ok && !result.wroteAnything && hadAutoSync) {
-      await _enableAutoSyncAfterUntouchedRestore();
-    }
-    return result;
+          if (!result.ok && !result.wroteAnything && hadAutoSync) {
+            await _enableAutoSyncAfterUntouchedRestore();
+          }
+          return result;
+        });
   }
 
   /// Purpose: Delete a specific backup.

@@ -33,3 +33,15 @@ For each ID, using `base` to detect which side changed:
 - `mergeUnknownFields` (optional) lets apps with model-level `extraJson`
   preserve unknown fields through the merge; without it, the primary record is returned as-is
   without unknown-field transformation.
+
+## 1.2.0 stability additions
+
+- `DuplicateRecordIdException`: `mergeRecords` validates uniqueness (`rejectDuplicateIds: true` by
+  default) and rejects duplicate or empty record IDs instead of silently overwriting in maps.
+- `contentEquals` (optional): enables semantic content comparison that also detects edits when a
+  device's clock rolled backwards (`modifiedAt <= base.modifiedAt`); JSON `serialize` outputs also
+  compare canonically independent of map key order.
+- `RecordConflictKind`, `RecordDeletionConflict<T>`, `RecordMergeResult.deletionConflicts`,
+  `RecordMergeResult.hasAnyConflicts`, `conflictOnNoBaseDivergence` (default false), and
+  `conflictOnDeleteModify` (default false) provide opt-in strict conflict reporting without
+  breaking default §E4 compatibility.

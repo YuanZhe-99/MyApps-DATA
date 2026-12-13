@@ -370,20 +370,49 @@ Map<String, dynamic> mergeUnknownJsonFields({
 /// Side effects: None.
 /// Notes: Used by [mergeUnknownJsonFields] to detect which side changed.
 bool jsonValueEquals(Object? a, Object? b) =>
-    jsonEncode(_canonicalJson(a)) == jsonEncode(_canonicalJson(b));
+    canonicalJsonEncode(a) == canonicalJsonEncode(b);
 
-/// Purpose: Produce a canonical (key-sorted) form of a JSON value.
-/// Inputs: [value].
-/// Returns: A canonical `Object?`.
+/// Purpose: Produce a canonical (recursively key-sorted) JSON value,
+/// optionally omitting volatile metadata keys such as `modifiedAt`.
+/// Inputs: [value] decoded JSON value; optional [ignoredKeys] map keys to omit
+/// at every object level.
+/// Returns: A canonicalized `Object?` tree suitable for deterministic
+/// comparison.
 /// Side effects: None.
-/// Notes: Internal helper used within this file only.
-Object? _canonicalJson(Object? value) {
+/// Notes: Preserves list element order because array ordering is often
+/// semantically meaningful.
+Object? canonicalJsonValue(
+  Object? value, {
+  Set<String> ignoredKeys = const {},
+}) {
   if (value is Map) {
-    final keys = value.keys.map((k) => k.toString()).toList()..sort();
-    return {for (final key in keys) key: _canonicalJson(value[key])};
+    final keys =
+        value.keys
+            .map((k) => k.toString())
+            .where((k) => !ignoredKeys.contains(k))
+            .toList()
+          ..sort();
+    return {
+      for (final key in keys)
+        key: canonicalJsonValue(value[key], ignoredKeys: ignoredKeys),
+    };
   }
   if (value is List) {
-    return value.map(_canonicalJson).toList();
+    return value
+        .map((item) => canonicalJsonValue(item, ignoredKeys: ignoredKeys))
+        .toList();
   }
   return value;
 }
+
+/// Purpose: Deterministically JSON-encode [value] with sorted map keys and
+/// optional volatile-key exclusion.
+/// Inputs: [value] decoded JSON value; optional [ignoredKeys].
+/// Returns: Compact canonical JSON string.
+/// Side effects: None.
+/// Notes: Useful for semantic content comparisons during three-way merges so
+/// map key order or volatile timestamps do not trigger spurious conflicts.
+String canonicalJsonEncode(
+  Object? value, {
+  Set<String> ignoredKeys = const {},
+}) => jsonEncode(canonicalJsonValue(value, ignoredKeys: ignoredKeys));

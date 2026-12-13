@@ -30,3 +30,9 @@
 - `autoResolve` 默认为 `false`（PLAN 不变量 I4）。
 - `serialize`（可选）启用相同内容冲突抑制。
 - `mergeUnknownFields`（可选）让带模型级 `extraJson` 的应用在合并中保留未知字段；没有它时，主记录原样返回，不进行未知字段变换。
+
+## 1.2.0 稳定性增强
+
+- `DuplicateRecordIdException`：`mergeRecords` 默认校验 ID 唯一性（`rejectDuplicateIds: true`），拒绝重复或空记录 ID，避免构造映射时静默覆盖。
+- `contentEquals`（可选）：支持语义内容比较，即使设备时钟回退（`modifiedAt <= base.modifiedAt`）也能检测出修改；JSON 形式的 `serialize` 输出也会忽略键顺序进行规范化比较。
+- `RecordConflictKind`、`RecordDeletionConflict<T>`、`RecordMergeResult.deletionConflicts`、`RecordMergeResult.hasAnyConflicts`、`conflictOnNoBaseDivergence`（默认 false）和 `conflictOnDeleteModify`（默认 false）在保持默认 §E4 兼容性的前提下提供严格冲突检测模式。

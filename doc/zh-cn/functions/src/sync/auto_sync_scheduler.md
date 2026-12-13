@@ -50,3 +50,11 @@
 ## 应用钩子（H5/H6）
 
 应用通过 `onPeriodicTick` 和 `onResume` 提供备份、提醒或其他领域操作。其他服务负责该操作时可不设置钩子。`consumeLocalDataChanged` 接到 `WebDavSyncEngine.consumeLocalDataChanged` 上，使 `_trySync` 和 `notifyLocalDataChangedIfNeeded` 恰好在引擎写入本地数据或下载图像时重载打开的页面。
+
+## 1.2.0 稳定性增强
+
+- 脏代数调度：`dirtyGeneration` / `completedGeneration` / `hasPendingLocalChanges` 保证同步执行期间到达的新保存会在完成后安排一次合并的后续同步，而在 `runSync()` 开始前到达的多次触发仍合并为一次运行。
+- 有界防抖上限：`maxDebounceWait`（默认 3 分钟）避免持续高频写入导致同步无限饥饿。
+- 持久化状态与优雅排空：可选 `storage` / `restorePersistedState()` 持久化脏代数与同步健康状态（`healthState`、`lastConnectedAt`、`lastDataSyncAt`、`lastImageSyncAt`、`nextRetryAt`、`lastWarnings`、`hasPartialWarnings`、`hasUnresolvedPersistedConflicts`）；`drain()` 在超时预算内持久化并刷出待同步修改；`stop()` 递增 `_runEpoch` 并调用可选 `onCancelSync`，使旧任务无法提交陈旧状态。
+- 任务级退避与网络恢复：`AutoSyncResult` 新增 `errorCategory`、`retryAfter`、`warnings`、`hasUncertainWrites` 与 `isPartialSuccess`；可重试错误按指数退避并尊重 `Retry-After`（当门面仅传文本错误时自动推断错误类别）；`notifyNetworkRestored()` 与可选 `connectivityStream` 防抖后立即触发恢复同步。
+- 监听器隔离：单个重载或状态回调抛出的异常被隔离，不会阻断其他监听器或污染同步结果。

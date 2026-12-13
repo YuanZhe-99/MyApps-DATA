@@ -48,3 +48,8 @@
 ## 结果
 
 `keyCount` 统计交换后 store 命名空间内的可用密钥数。`downloaded` 表示本地文件是否变化，`uploaded` 表示远端文件是否被写入。只有 `failed` 时才设置 `error`。面向用户的文案由应用负责。
+
+## 1.2.0 新增
+
+- 每次交换结束时都会在 `finally` 中关闭自有的 `WebDavClient` 实例。
+- 新增可选严格开关 `rejectUnparseableRemote`（默认 false）与 `requireStrongEtagOnUpdate`（默认 false），允许调用方拒绝覆盖损坏的远端密钥文件或在服务器缺少强 ETag 时拒绝无条件覆盖更新。

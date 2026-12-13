@@ -69,3 +69,23 @@ domain actions. Leave hooks unset when another service owns the action.
 `consumeLocalDataChanged` is wired to
 `WebDavSyncEngine.consumeLocalDataChanged` so `_trySync` and `notifyLocalDataChangedIfNeeded` reload
 open pages exactly when the engine wrote local data or downloaded images.
+
+## 1.2.0 stability additions
+
+- Dirty-generation scheduling: `dirtyGeneration` / `completedGeneration` / `hasPendingLocalChanges`
+  guarantee saves arriving during an in-flight sync run one coalesced follow-up sync, while
+  triggers arriving before `runSync()` begins coalesce into a single run.
+- Bounded debounce ceiling: `maxDebounceWait` (default 3m) prevents continuous writes from starving
+  sync indefinitely.
+- Persistent state & graceful shutdown: optional `storage` / `restorePersistedState()` persist
+  dirty generations and sync health (`healthState`, `lastConnectedAt`, `lastDataSyncAt`,
+  `lastImageSyncAt`, `nextRetryAt`, `lastWarnings`, `hasPartialWarnings`,
+  `hasUnresolvedPersistedConflicts`); `drain()` persists and flushes within a timeout; `stop()`
+  bumps `_runEpoch` and invokes optional `onCancelSync` so stale runs cannot mutate state.
+- Task-level backoff & connectivity recovery: `AutoSyncResult` adds `errorCategory`, `retryAfter`,
+  `warnings`, `hasUncertainWrites`, and `isPartialSuccess`; retryable errors schedule exponential
+  backoff honoring `Retry-After` (inferring category from error text when facades omit it);
+  `notifyNetworkRestored()` and optional `connectivityStream` debounce rapid flaps and recover
+  immediately.
+- Listener isolation: exceptions thrown by individual reload or status callbacks are caught and
+  never disrupt other listeners or sync status.

@@ -43,3 +43,6 @@ strict defaults:
   optional `onAfterImport` hook once after success (M10). No preservation engine is invoked
   (M15); app validators handle preserved fields. Entry contents are used as decoded, without an
   extra per-entry copy (1.0.3).
+- Since 1.2.0, the write phase runs through `SyncOperationCoordinator.runExclusiveAfterDraining`
+  so an active background sync is cancelled and drained before local files are replaced, and stale
+  sync journal/pending conflict metadata is invalidated after writing data modules.

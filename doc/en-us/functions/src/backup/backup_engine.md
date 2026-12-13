@@ -85,3 +85,10 @@ one backup per calendar day. The "already backed up today" check scans bundle fi
 ignores corrupt bundles, so an interrupted write is retried (J14/J15). No `lastBackupAt` key is
 persisted (L3). The host owns the trigger cadence, through a scheduler hook or
 another application service.
+
+## 1.2.0 sync coordination
+
+`restoreBackup` runs inside `SyncOperationCoordinator.forDirectory(appDir).runExclusiveAfterDraining`
+so any in-flight auto-sync is cancelled and drained before disabling auto-sync or replacing local
+files. When any file was written, stale sync journal entries and pending conflicts are invalidated
+through `SyncJournalStore.invalidateAfterLocalReplace`.

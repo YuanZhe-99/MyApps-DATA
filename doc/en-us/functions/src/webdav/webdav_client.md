@@ -89,3 +89,23 @@ to the apps' current values (I3).
 - **Notes:** The class performs **no local filesystem I/O**. Local lock-file management,
   client-ID persistence, and base-snapshot storage belong to the sync engine (P2.6) which
   composes these remote primitives with `StorageAdapter`.
+
+## 1.2.0 additions
+
+- Owned `http.Client` lifecycle: when `httpClient` is null, one owned client is reused per
+  `WebDavClient` instance, closed via `close()`, and actively aborted on `SyncCancellationToken`
+  cancellation or request timeout (`_withAbortTimeout`).
+- Error & header taxonomy: `classifyHttpStatus`, `classifyNetworkError`,
+  `inferSyncErrorCategoryFromMessage`, `parseHttpDate`, `parseHttpRetryAfter`, and
+  `lastServerClockSkew`.
+- Safe replacement uploads (`SafeUploadStrategy`): `isNextcloudFilesUrl`,
+  `nextcloudUploadsBaseUrl`, `uploadChunkedV2` (Nextcloud Chunking NG v2 `MKCOL`+`PUT`+`MOVE`),
+  `uploadStagedWithMove` (generic WebDAV temp `PUT`+`MOVE`), and `uploadDetailed` (`UploadResult`
+  with `uncertainWrite` classification).
+- Structured probes & listings: `checkConnection` (`ConnectionCheckResult`),
+  `ensureRemoteDirChecked`/`ensureRemoteSubDirChecked` (`EnsureDirResult`),
+  `readRemoteUploadLockDetailed` (`RemoteLockRead` separating corrupt `.lock`),
+  `deleteWithResult`, `listSubDirDetailed` (`RemoteListingResult`), `parsePropfindMultistatus`
+  (namespace/entity/collection/status-aware XML parser with body timeout and `maxPropfindBytes`
+  4 MiB cap), and `buildRequestUri` (safe segment encoding).
+- `withLockHeartbeat` accepts an optional `onRefreshError` callback so lock-loss aborts transfers.

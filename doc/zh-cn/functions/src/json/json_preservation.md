@@ -33,3 +33,4 @@
   - 只有一侧有：取那一侧；
   - 两侧都没有（只有 base）：删除。
 - `jsonValueEquals` 按规范（键排序）JSON 编码比较，因此映射键顺序不影响变更检测。
+- `canonicalJsonValue` 与 `canonicalJsonEncode`（1.2.0）公开递归键排序 JSON 规范化能力，支持可选 `ignoredKeys`（如 `modifiedAt`）剥离，用于语义合并比较。

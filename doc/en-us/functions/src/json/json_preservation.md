@@ -43,3 +43,6 @@ do NOT live here - they stay app-side and are passed in at call time.
   - neither (base only) -> removed.
 - `jsonValueEquals` compares by canonical (key-sorted) JSON encoding so map key order does not
   affect change detection.
+- `canonicalJsonValue` and `canonicalJsonEncode` (1.2.0) expose recursive key-sorted JSON
+  canonicalization with optional `ignoredKeys` stripping (e.g. `modifiedAt`) for semantic merge
+  comparisons.

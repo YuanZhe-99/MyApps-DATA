@@ -58,3 +58,7 @@
 ## 自动备份
 
 `runAutoBackupIfNeeded` 有可重入守卫、每次调用重新加载设置，并且每个日历日最多创建一个备份。"今天已备份"检查扫描捆绑文件名并忽略损坏捆绑，因此被中断的写入会被重试（J14/J15）。不持久化 `lastBackupAt` 键（L3）。触发节奏由宿主拥有，通过调度器钩子或其他应用服务提供。
+
+## 1.2.0 同步协调
+
+`restoreBackup` 通过 `SyncOperationCoordinator.forDirectory(appDir).runExclusiveAfterDraining` 执行，在禁用自动同步或替换本地文件之前取消并排空任何正在进行的自动同步；写入文件后经由 `SyncJournalStore.invalidateAfterLocalReplace` 使陈旧同步日志与待定冲突失效。

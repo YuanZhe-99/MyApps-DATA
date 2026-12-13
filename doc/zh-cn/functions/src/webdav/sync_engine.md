@@ -67,4 +67,10 @@
 
 ## 本地状态
 
-`loadConfig` 只在键缺失/null 时应用 `defaultRemotePath`；显式的空路径仍指 WebDAV 账户根。配置 JSON 保持紧凑。基线读取把错误吞为无基线；写入使用 P2.4 原子替换。`consumeLocalDataChanged` 是读后重置，表示"自上次消费以来发生过变化"，而不仅是最近一次操作。
+`loadConfig` 只在键缺失/null 时应用 `defaultRemotePath`；显式的空路径仍指 WebDAV 账户根。配置 JSON 保持紧凑。`consumeLocalDataChanged` 是读后重置，表示"自上次消费以来发生过变化"，而不仅是最近一次操作。
+
+## 1.2.0 稳定性增强
+
+- 新增公共类型与方法：`RecoveryPointHook`、`ConfigLoadStatus`/`ConfigLoadResult`（`loadConfigDetailed`）、`BaseSnapshotStatus`/`BaseSnapshotRead`、`MassDeletionPolicy`、`cancelCurrentSync`、`checkConnection`、`readPersistedState`、`readPersistedConflicts`、`readDiagnostics`。`EngineSyncResult` 新增 `errorCategory`、`retryAfter`、`hasUncertainWrites`、`hasDataAnomaly`、`isPartialSuccess`；`EnginePendingModule` 记录快照摘要/ETag/端点/配置代数。
+- 统一协调：`sync`、`finalizePendingSync`、`forceUpload` 与 `forceDownload` 共享 `SyncOperationCoordinator`（及可选 `.sync_base/process.lock`）；端点变更或关闭自动同步时 `saveConfig`/`deleteConfig` 递增 `configGeneration`。
+- 崩溃恢复与安全：持久化 `SyncJournalEntry` 检查点、按端点隔离 `.sync_base`（`SyncEndpointIdentity`）、按 SHA-256 核对未知结果写入、在 `/remote.php/dav/files/` 端点自动启用 Nextcloud Chunking v2（`SafeUploadStrategy`）、强制 `(clientId, token)` 锁所有权与心跳失锁中止/服务器时钟偏差校正/延迟释锁、全路径执行 `DataModule.validate`、有界并发本地创建与编辑重合并、冲突最终化完整性检查与重合并、拦截异常大规模删除/多模块 404/损坏基线、两阶段校验并带回滚的 `forceDownload`、图像完整性检查与可选 `onCreateRecoveryPoint` 钩子。

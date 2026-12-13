@@ -42,6 +42,8 @@ export 'src/webdav/webdav_client.dart';
 // P2.6: app-neutral storage/module contracts and WebDAV sync orchestration.
 export 'src/storage/storage_adapter.dart';
 export 'src/modules/data_module.dart';
+export 'src/webdav/sync_coordinator.dart';
+export 'src/webdav/sync_journal.dart';
 export 'src/webdav/sync_engine.dart';
 // P2.7: local backup engine (v2 blob store, GC, retention, v1/v2 restore).
 export 'src/backup/backup_engine.dart';

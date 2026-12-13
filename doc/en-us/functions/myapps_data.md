@@ -38,3 +38,5 @@ privacy acknowledgement contract and the API-key secret channel are also exporte
   preservation, merge, atomic-I/O, WebDAV client, module/storage contracts, sync-engine,
   backup-engine, ZIP-transfer, and auto-sync-scheduler exports; this page must stay aligned as
   package golden coverage; this page must stay aligned as later exports are added.
+  Version 1.2.0 also exports `src/webdav/sync_coordinator.dart` and
+  `src/webdav/sync_journal.dart`.

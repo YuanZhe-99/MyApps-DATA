@@ -81,25 +81,43 @@ The remaining engine areas provide:
 - `lib/src/storage/storage_adapter.dart`: the app-supplied active storage-root/config boundary.
 - `lib/src/modules/data_module.dart`: the ordered `ModuleRegistry`, app-owned merge/validation/
   preservation/image callbacks, opaque pending state, and per-module conflict resolution builders.
-- `lib/src/webdav/sync_engine.dart`: `WebDavSyncEngine` config/base/client-ID persistence, complete
-  remote/local upload-lock lifecycle, raw missing/equal fast paths, module merge and one-time local
-  re-read, pending/finalize flow, sticky local-change signal, referenced-only additive image sync,
-  progress, force upload, and force download. It accepts a WebDAV config per operation so app
-  facades can preserve manual sync with unsaved config-page values.
+- `lib/src/webdav/sync_coordinator.dart`: per-directory `SyncOperationCoordinator`,
+  `SyncCancellationToken`, `SyncCancelledException`, `SyncOperationKind`, and best-effort OS
+  advisory `SyncProcessLock` (1.2.0), unifying mutual exclusion and cancellation across sync,
+  conflict finalization, force operations, backup restore, and ZIP import without changing app
+  facade signatures.
+- `lib/src/webdav/sync_journal.dart`: `SyncJournalStore`, `SyncJournalEntry`,
+  `SyncModuleCheckpoint`, `SyncEndpointIdentity`, `PersistedPendingConflict`,
+  `PersistedSyncState`, `SyncDiagnosticEvent`, `SyncErrorCategory`, `SyncHealthState`, and
+  `SyncModulePhase` (1.2.0) — device-local crash-recovery journaling, endpoint-namespace base
+  isolation, persisted conflict/health tracking, and scrubbed diagnostic logging under
+  `.sync_base/`.
+- `lib/src/webdav/sync_engine.dart`: `WebDavSyncEngine` config/base/client-ID persistence,
+  strict `(clientId, token)` upload-lock lifecycle with heartbeat loss abort and server clock-skew
+  compensation, safe remote replacement (`SafeUploadStrategy`, Nextcloud Chunking NG v2 and
+  staged `MOVE`), uncertain-write reconciliation, mandatory module validation, mass-deletion and
+  multi-module 404 guardrails, bounded concurrent local re-merge, conflict finalization
+  re-verification/re-merge, two-phase validated force download with rollback, sticky local-change
+  signal, integrity-checked additive image sync, and optional recovery-point hooks.
 - `lib/src/backup/backup_engine.dart`: `BackupEngine` v2 bundle creation (per-module raw JSON
   strings + `_imageRefs`, no `createdAt`/`modules`), sha256 content-addressed blob store with
   reference-counted GC (10-minute grace, abort-on-unparseable), age-based retention, guarded daily
-  auto-backup, corrupt-bundle flagging, validate-before-write v1/v2 restore with the I5
-  auto-sync-disable interplay, the synthetic `images` module knob, and the tolerant
+  auto-backup, corrupt-bundle flagging, validate-before-write v1/v2 restore coordinated through
+  `SyncOperationCoordinator` (cancelling/draining active syncs and invalidating stale journals
+  around the I5 auto-sync-disable interplay), the synthetic `images` module knob, and the tolerant
   image-key sanitizer (J17).
 - `lib/src/data/zip_transfer.dart`: `ZipTransfer` registry-driven ZIP export (module files +
-  `images/<basename>`, per-app archive name prefix) and two-phase validated import standardized on
-  strict traversal rejection, with configurable leniency knobs (`rejectUnknownEntries`,
-  `strictUtf8`, `validateBeforeWrite`, `atomicWrites`) and an optional after-import hook.
+  `images/<basename>`, per-app archive name prefix) and two-phase validated import coordinated
+  through `SyncOperationCoordinator` with strict traversal rejection, configurable leniency knobs
+  (`rejectUnknownEntries`, `strictUtf8`, `validateBeforeWrite`, `atomicWrites`), and an optional
+  after-import hook.
 - `lib/src/sync/auto_sync_scheduler.dart`: `AutoSyncScheduler` lifecycle-observed, debounced
-  (30s), periodic (15min) auto-sync core with the `_syncing` guard, in-memory status, reload/status
-  listeners, and app hooks (`isAutoSyncActive`, `runSync`, `consumeLocalDataChanged`,
-  `onPeriodicTick`, `onResume`) that preserve each app's trigger topology and side effects.
+  (30s with 3m `maxDebounceWait` ceiling), periodic (15min) auto-sync core with dirty-generation
+  tracking (`dirtyGeneration`/`completedGeneration`), epoch-safe `stop()`/`drain()`, task-level
+  exponential backoff honoring `Retry-After`, connectivity recovery (`notifyNetworkRestored`/
+  `connectivityStream`), optional persisted state, isolated reload/status listeners, and app hooks
+  (`isAutoSyncActive`, `runSync`, `consumeLocalDataChanged`, `onPeriodicTick`, `onResume`,
+  `onCancelSync`).
 - `lib/src/webdav/endpoint_security.dart`: the pure secure-endpoint policy
   (`evaluateEndpointSecurity`/`evaluateEndpointUrl`) with a named reason and transport class for
   every verdict, shared by the privacy notice and secret channels. HTTPS, private networks,

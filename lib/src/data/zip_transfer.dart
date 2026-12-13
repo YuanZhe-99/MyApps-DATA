@@ -24,6 +24,8 @@ import 'package:path/path.dart' as p;
 import '../modules/data_module.dart';
 import '../storage/atomic_io.dart';
 import '../storage/storage_adapter.dart';
+import '../webdav/sync_coordinator.dart';
+import '../webdav/sync_journal.dart';
 
 /// Purpose: Supply the current time to the ZIP transfer engine.
 /// Inputs: None.
@@ -223,17 +225,36 @@ class ZipTransfer {
         if (rejectUnknownEntries) return false;
       }
 
-      for (final item in dataWrites.entries) {
-        final target = File(p.join(appDir.path, item.key));
-        if (!_isInside(appRoot, target.absolute.path)) return false;
-        await _writeBytes(target, item.value);
-      }
+      // P1-20: Drain any active sync before replacing local files so an
+      // in-flight sync cannot overwrite the imported archive.
+      final imported = await SyncOperationCoordinator.forDirectory(appDir)
+          .runExclusiveAfterDraining<bool>(SyncOperationKind.zipImport, () async {
+            for (final item in dataWrites.entries) {
+              final target = File(p.join(appDir.path, item.key));
+              if (!_isInside(appRoot, target.absolute.path)) return false;
+              await _writeBytes(target, item.value);
+            }
 
-      for (final item in imageWrites.entries) {
-        final target = File(p.join(appDir.path, _imagesDirName, item.key));
-        if (!_isInside(appRoot, target.absolute.path)) return false;
-        await _writeBytes(target, item.value);
-      }
+            for (final item in imageWrites.entries) {
+              final target = File(
+                p.join(appDir.path, _imagesDirName, item.key),
+              );
+              if (!_isInside(appRoot, target.absolute.path)) return false;
+              await _writeBytes(target, item.value);
+            }
+
+            if (dataWrites.isNotEmpty) {
+              try {
+                await const SyncJournalStore().invalidateAfterLocalReplace(
+                  appDir,
+                  'zipImport',
+                  _clock().toUtc(),
+                );
+              } catch (_) {}
+            }
+            return true;
+          });
+      if (!imported) return false;
 
       await onAfterImport?.call();
       return true;

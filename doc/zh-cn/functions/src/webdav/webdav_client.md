@@ -57,3 +57,11 @@
 - **心跳：** `withLockHeartbeat({refreshLock, operation})` — 运行 `operation`，同时以 `heartbeatInterval` 周期调用 `refreshLock`；心跳错误被吞掉（§B6）。返回之前会等待仍在进行中的刷新，使其无法在调用方释放锁之后重新创建远程锁（1.0.3）。`refreshLock` 闭包由同步引擎（P2.6）提供。
 - **内部：** `static _drainBody(StreamedResponse)` — 消费并丢弃仅需状态码的响应体（上限 10 秒，吞掉所有错误），使连接得以释放。
 - **备注：** 该类**不执行任何本地文件系统 I/O**。本地锁文件管理、客户端 ID 持久化和基线快照存储属于同步引擎（P2.6），它用 `StorageAdapter` 组合这些远程原语。
+
+## 1.2.0 新增
+
+- 自有 `http.Client` 生命周期：未注入 `httpClient` 时按实例复用一个自有客户端，通过 `close()` 关闭，并在 `SyncCancellationToken` 取消或请求超时时主动中止（`_withAbortTimeout`）。
+- 错误与响应头分类：`classifyHttpStatus`、`classifyNetworkError`、`inferSyncErrorCategoryFromMessage`、`parseHttpDate`、`parseHttpRetryAfter` 与 `lastServerClockSkew`。
+- 安全替换上传（`SafeUploadStrategy`）：`isNextcloudFilesUrl`、`nextcloudUploadsBaseUrl`、`uploadChunkedV2`（Nextcloud Chunking NG v2 `MKCOL`+`PUT`+`MOVE`）、`uploadStagedWithMove`（通用 WebDAV 临时文件 `PUT`+`MOVE`）与 `uploadDetailed`（带 `uncertainWrite` 分类的 `UploadResult`）。
+- 结构化探测与目录列表：`checkConnection`（`ConnectionCheckResult`）、`ensureRemoteDirChecked`/`ensureRemoteSubDirChecked`（`EnsureDirResult`）、`readRemoteUploadLockDetailed`（区分损坏 `.lock` 的 `RemoteLockRead`）、`deleteWithResult`、`listSubDirDetailed`（`RemoteListingResult`）、`parsePropfindMultistatus`（支持命名空间/实体/集合/状态的 XML 解析器，带响应体超时与 4 MiB `maxPropfindBytes` 上限）及 `buildRequestUri`（安全路径段编码）。
+- `withLockHeartbeat` 新增可选 `onRefreshError` 回调，用于在失锁时立即中止传输。

@@ -58,3 +58,10 @@ Both are gated exactly like `sync`.
 `keyCount` counts usable keys in the store's namespaces after the exchange. `downloaded` reports
 whether the local file changed, `uploaded` whether the remote file was written. `error` is set only
 for `failed`. User-facing wording stays with the application.
+
+## 1.2.0 additions
+
+- Owned `WebDavClient` instances are closed in `finally` at the end of every exchange.
+- Optional fail-closed knobs `rejectUnparseableRemote` (default false) and
+  `requireStrongEtagOnUpdate` (default false) let callers refuse overwriting corrupt remote files
+  or performing unguarded updates when a server omits strong ETags.

@@ -21,6 +21,7 @@
 - `postMergeTransform`：可选异步变换，在无冲突合并和冲突解决之后运行。应用可用它在解决后执行领域迁移。
 - `preUploadTransform`：带 base/本地/远程上下文的可选最终变换，例如调用 `JsonPreservation`；模型级保留可能不需要此回调。
 - `referencedImages`：返回图像基名的可选应用解析器。
+- `recordCount`：可选 `ModuleRecordCounter` 回调（1.2.0），在默认 JSON 列表计数启发式不适用时为异常大规模删除防护提供领域记录数。
 - `indexMergedUploadProgress`：合并上传是否报告模块索引/总数。默认为 true；设为 false 使用不确定进度阶段。
 
 回调返回最终字符串，不做包侧重新格式化。应用可返回紧凑或美化打印的 JSON。

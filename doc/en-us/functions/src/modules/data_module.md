@@ -32,6 +32,8 @@ Each descriptor supplies:
 - `preUploadTransform`: optional final transform with base/local/remote context, for example
   calling `JsonPreservation`; model-level preservation may not need it.
 - `referencedImages`: optional app parser returning image basenames.
+- `recordCount`: optional `ModuleRecordCounter` callback (1.2.0) supplying domain record counts for
+  mass-deletion protection when the default JSON list heuristic is not sufficient.
 - `indexMergedUploadProgress`: whether a merged upload reports module index/total. It defaults
   true; set false for an indeterminate phase.
 
