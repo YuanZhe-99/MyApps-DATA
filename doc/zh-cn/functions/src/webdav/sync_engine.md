@@ -1,5 +1,7 @@
 # lib/src/webdav/sync_engine.dart
 
+配置跟随当前协议目录。`workspace` 拒绝更换已绑定的目标。断开连接时删除当前凭据和同一目标的旧版凭据副本，保留数据库。目录切换成功后，旧引擎拒绝同步、终定和强制操作。v2 请求由 `ReplicaWorkspace.synchronize` 处理。
+
 由 `StorageAdapter`、`ModuleRegistry` 和按操作的 `WebDAVConfig` 参数化的泛型 WebDAV 编排。它组合 P2.4 原子 I/O、P2.5 传输/远程锁原语和应用自有的模块回调，而不导入应用模型。
 
 ## 公共声明

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0 - 2026-12-30
+
+- Add a consent-gated setup and review flow for first publication, optional read-only legacy import and joining an existing WebDAV v2 library.
+- Bind registered documents and images to a local SQLite workspace. Group related saves in one revision and publish only changed rows. Validate remote records before advancing the cursor.
+- Reconcile interrupted requests, expose unresolved conflicts, keep local backups and ZIP transfer on the active store, and require approval to sync restored data.
+- Isolate credentials, pending changes and protocol objects from legacy automatic and forced synchronization. Servers must pass conditional creation and replacement checks.
+
 ## 1.3.0 - 2026-12-29
 
 - Add opt-in local incremental backups, shared recovery points, date grouping, format filters and protection before restore. Keep legacy bundles and image storage readable.

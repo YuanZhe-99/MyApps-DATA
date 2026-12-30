@@ -1,5 +1,7 @@
 # lib/src/data/zip_transfer.dart
 
+An activated `workspace` supplies the export snapshot. Import validates the complete selection and commits registered records with referenced images in one revision. The legacy files, database, credentials and sync history stay outside the archive.
+
 Generic ZIP data transfer engine (feature-matrix §M). Export bundles exactly the
 registry's data files plus flat `images/<basename>` entries; import uses
 strict semantics with per-app leniency preserved as constructor knobs. Markdown export stays

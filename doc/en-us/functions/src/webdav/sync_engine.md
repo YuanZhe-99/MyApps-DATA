@@ -1,5 +1,7 @@
 # lib/src/webdav/sync_engine.dart
 
+Configuration follows the active protocol directory. A `workspace` rejects changes to the bound endpoint. Disconnect removes the active credentials and a matching legacy copy, preserving the database. Legacy `sync`, finalize and force operations refuse to run after the directory switch. Dispatch to `ReplicaWorkspace.synchronize` for v2.
+
 Generic WebDAV orchestration parameterized by `StorageAdapter`, `ModuleRegistry`, and per-operation
 `WebDAVConfig`. It composes P2.4 atomic I/O, P2.5 transport/remote-lock primitives, and app-owned
 module callbacks without importing app models.

@@ -14,11 +14,17 @@ final class ReplicaMigration {
     this.registry,
     this.layout, {
     this.validateImport = const {},
+    this.concurrentMerges = const {},
+    this.afterMerge = const {},
   }) {
     if (layout.length != registry.modules.length ||
         !layout.keys.toSet().containsAll(registry.byModuleId.keys) ||
         layout.containsKey(_images) ||
-        !layout.keys.toSet().containsAll(validateImport.keys)) {
+        !layout.keys.toSet().containsAll({
+          ...validateImport.keys,
+          ...concurrentMerges,
+          ...afterMerge.keys,
+        })) {
       throw ArgumentError('Incomplete module layout');
     }
     for (final module in registry.modules) {
@@ -29,6 +35,13 @@ final class ReplicaMigration {
   final ModuleRegistry registry;
   final ReplicaLayout layout;
   final Map<String, ModuleValidator> validateImport;
+
+  /// Pure domain-specific merges that can run inside the writer isolate.
+  final Set<String> concurrentMerges;
+
+  /// Transformations may read related documents at the same transaction revision.
+  final Map<String, String Function(String, String? Function(String))>
+  afterMerge;
 
   /// Purpose: Convert one validated legacy module into independent keyed records.
   /// Inputs: Registered module ID and complete legacy JSON.
@@ -138,6 +151,7 @@ final class ReplicaMigration {
     required Future<String?> Function(String name) readModule,
     required Future<Uint8List> Function(String name) readImage,
     Future<void> Function()? beforeCommit,
+    bool allowEmpty = false,
   }) => target._guard(() async {
     final status = await target.status();
     if (status.revision != 0 || status.dataset != null || status.publishing) {
@@ -159,7 +173,9 @@ final class ReplicaMigration {
       changes.addAll(rows);
       images.addAll(module.referencedImages?.call(text) ?? const {});
     }
-    if (changes.isEmpty) throw StateError('No registered source data');
+    if (!allowEmpty && changes.isEmpty) {
+      throw StateError('No registered source data');
+    }
     for (final name in images) {
       _checkName(name);
       changes[Replica.imageKey(name)] = await target.stageImage(
@@ -187,8 +203,13 @@ final class ReplicaMigration {
   /// Returns: Imported revision.
   /// Side effects: Reads legacy data without moving or rewriting it.
   /// Notes: Symlinks and inaccessible files fail closed.
-  Future<int> fromDirectory(Replica target, Directory source) => importInto(
+  Future<int> fromDirectory(
+    Replica target,
+    Directory source, {
+    bool allowEmpty = false,
+  }) => importInto(
     target,
+    allowEmpty: allowEmpty,
     readModule: (name) async {
       final file = File(p.join(source.path, name));
       final type = await FileSystemEntity.type(file.path, followLinks: false);
@@ -224,37 +245,40 @@ final class ReplicaMigration {
     http.Client? client,
   }) async {
     if (!await authorized()) throw StateError('WebDAV authorization required');
-    _applicationRoot(config);
-    final dav = WebDavClient(config, httpClient: client);
+    final httpClient = client ?? http.Client();
     try {
+      final dav = _Dav(config, httpClient, SyncCancellationToken());
+      Future<Uint8List?> read(String path) async {
+        final response = await dav.request(
+          'GET',
+          path,
+          legacyRead: true,
+          accept: const {200, 404},
+          limit: _maxObject,
+        );
+        return response.status == 404 ? null : response.bytes;
+      }
+
+      Future<void> checkLock() async {
+        if (await read(WebDavClient.lockFileName) != null) {
+          throw StateError('Legacy source not quiescent');
+        }
+      }
+
       return await importInto(
         target,
         readModule: (name) async {
-          if (name == registry.modules.first.fileName) {
-            final lock = await dav.download(WebDavClient.lockFileName);
-            if (lock.status != RemoteFileStatus.notFound) {
-              throw StateError('Legacy source not quiescent');
-            }
-          }
-          final file = await dav.download(name);
-          return switch (file.status) {
-            RemoteFileStatus.notFound => null,
-            RemoteFileStatus.found => file.content!,
-            RemoteFileStatus.error => throw StateError(
-              'Legacy source unavailable',
-            ),
-          };
+          if (name == registry.modules.first.fileName) await checkLock();
+          final bytes = await read(name);
+          return bytes == null ? null : utf8.decode(bytes);
         },
-        readImage: (name) => dav.downloadBytes('images/$name'),
-        beforeCommit: () async {
-          final lock = await dav.download(WebDavClient.lockFileName);
-          if (lock.status != RemoteFileStatus.notFound) {
-            throw StateError('Legacy source not quiescent');
-          }
-        },
+        readImage: (name) async =>
+            await read('images/$name') ??
+            (throw const FormatException('Missing legacy image')),
+        beforeCommit: checkLock,
       );
     } finally {
-      dav.close();
+      if (client == null) httpClient.close();
     }
   }
 

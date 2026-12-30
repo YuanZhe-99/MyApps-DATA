@@ -15,6 +15,7 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -125,6 +126,7 @@ class BackupEngine {
     required this.modules,
     required this.defaultRemotePath,
     this.timeline,
+    this.workspace,
     this.syntheticImagesModule = false,
     this.blobGcGrace = const Duration(minutes: 10),
     this.probeMaxBytes = 4 * 1024 * 1024,
@@ -150,6 +152,7 @@ class BackupEngine {
 
   /// App-supplied active storage root and config persistence.
   final StorageAdapter storage;
+  final ReplicaWorkspace? workspace;
 
   /// Ordered app module registry; iteration order matches the apps' module
   /// maps and therefore bundle key order and restore write order.
@@ -298,34 +301,53 @@ class BackupEngine {
     try {
       final appDir = await storage.getAppDir();
       if (incremental && timeline != null) {
+        final point = await workspace?.archive(appDir, retentionDays);
+        if (point != null) return point;
         return await timeline!.capture(appDir, _clock(), retentionDays);
       }
+      final snapshot = await workspace?.export(appDir);
       final backupDir = await _getBackupDir();
       final bundle = <String, dynamic>{'_backupFormat': formatVersion};
 
-      for (final module in modules.modules) {
-        final file = File(p.join(appDir.path, module.fileName));
-        if (await file.exists()) {
-          bundle[module.fileName] = await file.readAsString();
+      if (snapshot != null) {
+        bundle.addAll(snapshot.documents);
+      } else {
+        for (final module in modules.modules) {
+          final file = File(p.join(appDir.path, module.fileName));
+          if (await file.exists()) {
+            bundle[module.fileName] = await file.readAsString();
+          }
         }
       }
 
       // Deduplicate images into the shared blob store and reference them.
       final imgDir = Directory(p.join(appDir.path, _imagesDirName));
-      if (await imgDir.exists()) {
+      if (snapshot != null || await imgDir.exists()) {
         final blobDir = await _getBlobDir();
         final refs = <String, String>{};
-        await for (final entity in imgDir.list()) {
-          if (entity is File) {
-            final bytes = await entity.readAsBytes();
-            final hash = sha256.convert(bytes).toString();
-            final ext = p.extension(entity.path);
-            final blobName = '$hash$ext';
-            final blobFile = File(p.join(blobDir.path, blobName));
-            if (!await blobFile.exists()) {
-              await atomicWriteBytes(blobFile, bytes);
+        Future<void> addImage(String name, Uint8List bytes) async {
+          final hash = sha256.convert(bytes).toString();
+          final ext = p.extension(name);
+          final blobName = '$hash$ext';
+          final blobFile = File(p.join(blobDir.path, blobName));
+          if (!await blobFile.exists()) {
+            await atomicWriteBytes(blobFile, bytes);
+          }
+          refs['images/$name'] = blobName;
+        }
+
+        if (snapshot != null) {
+          for (final item in snapshot.images.entries) {
+            await addImage(item.key, item.value);
+          }
+        } else {
+          await for (final entity in imgDir.list()) {
+            if (entity is File) {
+              await addImage(
+                p.basename(entity.path),
+                await entity.readAsBytes(),
+              );
             }
-            refs['images/${p.basename(entity.path)}'] = blobName;
           }
         }
         if (refs.isNotEmpty) bundle['_imageRefs'] = refs;
@@ -527,7 +549,12 @@ class BackupEngine {
   Future<WebDAVConfig?> _loadWebDavConfig() async {
     try {
       final appDir = await storage.getAppDir();
-      final file = File(p.join(appDir.path, _webDavConfigFileName));
+      final file = File(
+        p.join(
+          ReplicaWorkspace.protocolDirectory(appDir).path,
+          _webDavConfigFileName,
+        ),
+      );
       if (!await file.exists()) return null;
       final decoded = jsonDecode(await file.readAsString());
       final json = Map<String, dynamic>.from(decoded as Map);
@@ -547,7 +574,12 @@ class BackupEngine {
   /// Notes: Uses compact jsonEncode, matching the apps' format.
   Future<void> _saveWebDavConfig(WebDAVConfig config) async {
     final appDir = await storage.getAppDir();
-    final file = File(p.join(appDir.path, _webDavConfigFileName));
+    final file = File(
+      p.join(
+        ReplicaWorkspace.protocolDirectory(appDir).path,
+        _webDavConfigFileName,
+      ),
+    );
     await atomicWriteString(file, jsonEncode(config.toJson()));
   }
 
@@ -631,7 +663,9 @@ class BackupEngine {
           writes[module.fileName] = content;
         }
 
-        if (isPoint && writes.isNotEmpty) {
+        final managed = await workspace?.enabled(appDir) ?? false;
+        final images = <String, Uint8List>{};
+        if (!managed && isPoint && writes.isNotEmpty) {
           // Keep the selected point even when it falls outside today's retention window.
           for (final module in modules.modules) {
             if (await File(p.join(appDir.path, module.fileName)).exists()) {
@@ -640,12 +674,14 @@ class BackupEngine {
             }
           }
         }
-        for (final entry in writes.entries) {
-          await atomicWriteString(
-            File(p.join(appDir.path, entry.key)),
-            entry.value,
-          );
-          wrote = true;
+        if (!managed) {
+          for (final entry in writes.entries) {
+            await atomicWriteString(
+              File(p.join(appDir.path, entry.key)),
+              entry.value,
+            );
+            wrote = true;
+          }
         }
 
         // Restore images: v2 blob references first, then legacy inline
@@ -656,7 +692,7 @@ class BackupEngine {
             moduleKeys.contains(imagesModuleId);
         if (restoreImages) {
           final imagesDir = Directory(p.join(appDir.path, _imagesDirName));
-          if (!await imagesDir.exists()) {
+          if (!managed && !await imagesDir.exists()) {
             await imagesDir.create(recursive: true);
           }
           final refs = bundle['_imageRefs'];
@@ -682,6 +718,14 @@ class BackupEngine {
               if (isPoint && sha256BytesHex(bytes) != blobName) {
                 throw const FormatException('Corrupt archived image');
               }
+              if (managed) {
+                if (sha256BytesHex(bytes) !=
+                    p.basenameWithoutExtension(blobName)) {
+                  throw const FormatException('Corrupt image');
+                }
+                images[baseName] = bytes;
+                continue;
+              }
               await atomicWriteBytes(
                 File(p.join(imagesDir.path, baseName)),
                 bytes,
@@ -693,6 +737,10 @@ class BackupEngine {
             for (final e in imagesMap.entries) {
               final baseName = _safeImageBasename(e.key);
               if (baseName == null || e.value is! String) continue;
+              if (managed) {
+                images[baseName] = base64Decode(e.value as String);
+                continue;
+              }
               await atomicWriteBytes(
                 File(p.join(imagesDir.path, baseName)),
                 base64Decode(e.value as String),
@@ -702,7 +750,14 @@ class BackupEngine {
           }
         }
 
-        if (wrote) {
+        if (managed) {
+          wrote = await workspace!.replace(
+            appDir,
+            writes,
+            images,
+            restore: true,
+          );
+        } else if (wrote) {
           try {
             await const SyncJournalStore().invalidateAfterLocalReplace(
               appDir,

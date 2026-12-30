@@ -64,6 +64,13 @@ Uri _applicationRoot(WebDAVConfig config) {
   return base.replace(pathSegments: [...parts, '']);
 }
 
+/// Purpose: Bind an installation to one normalized root and account.
+/// Inputs: Endpoint configuration. Returns: A password-independent fingerprint.
+/// Side effects: None. Notes: Password rotation preserves the binding.
+String _endpoint(WebDAVConfig config) => sha256Hex(
+  jsonEncode([_applicationRoot(config).toString(), config.username]),
+);
+
 /// Transport limited to static names, generated IDs and validated hashes under v2/.
 final class _Dav {
   /// Purpose: Scope a session to a single app collection.
@@ -82,8 +89,7 @@ final class _Dav {
   /// Returns: Credential-free digest.
   /// Side effects: None.
   /// Notes: The same application ID is independently checked in every descriptor.
-  String get endpoint =>
-      sha256Hex(jsonEncode([root.toString(), config.username]));
+  String get endpoint => _endpoint(config);
 
   /// Purpose: Issue a single bounded, non-redirecting WebDAV request.
   /// Inputs: Static relative target, method, optional validators, payload and allowed statuses.
@@ -98,11 +104,33 @@ final class _Dav {
     String? noneMatch,
     Set<int> accept = const {200},
     int limit = 262144,
+    bool legacyRead = false,
   }) async {
-    final address = target == null ? root : root.resolve('v2/$target');
+    final Uri address;
+    if (legacyRead) {
+      if (verb != 'GET' || target == null || bytes != null) {
+        throw ArgumentError('Read-only legacy source');
+      }
+      final parts = target.split('/');
+      if (parts.length != 1 &&
+          !(parts.length == 2 && parts.first == 'images')) {
+        throw ArgumentError('Invalid legacy object');
+      }
+      _checkName(parts.last);
+      address = root.replace(
+        pathSegments: [
+          ...root.pathSegments.where((part) => part.isNotEmpty),
+          ...parts,
+        ],
+      );
+    } else {
+      address = target == null ? root : root.resolve('v2/$target');
+    }
     token.throwIfCancelled();
     if (target != null &&
-        (!address.path.startsWith(root.resolve('v2/').path) ||
+        (!address.path.startsWith(
+              legacyRead ? root.path : root.resolve('v2/').path,
+            ) ||
             address.origin != root.origin)) {
       throw ArgumentError('Invalid WebDAV object path');
     }

@@ -1,5 +1,7 @@
 # lib/src/data/zip_transfer.dart
 
+已启用的 `workspace` 提供导出快照。导入时校验全部所选内容，在同一修订中提交注册记录和引用的图片。不会打包旧版原文件、数据库、凭据或同步历史。
+
 泛型 ZIP 数据传输引擎（feature-matrix §M）。导出恰好捆绑注册表的数据文件外加平铺的 `images/<basename>` 条目；导入使用严格语义，通过构造函数开关配置宽容行为。Markdown 导出留在应用侧（M14，非目标）。
 
 ## 声明

@@ -65,6 +65,7 @@ final class _Ledger {
   final String app;
   final Database db;
   final RandomAccessFile lock;
+  ReplicaMigration? codec;
 
   /// Purpose: Open a local WAL database and reject foreign or newer formats.
   /// Inputs: Dedicated root and application identity.
@@ -298,10 +299,14 @@ final class _Ledger {
           final prior = row(key);
           final raw = _encode(key, entry.value);
           final conflict = prior?['conflict'] == 1;
-          if (conflict != (source == 'resolve')) {
+          if (!conflict && source == 'resolve') {
             throw StateError('Review required');
           }
           if (!conflict && prior?['value'] == raw) continue;
+          if (conflict && source != 'resolve' && source != 'review') {
+            if (prior?['value'] == raw) continue;
+            throw StateError('Review required');
+          }
           if (key.module == _images && raw != null) image(entry.value!);
           db.execute(
             '''INSERT INTO items(module,id,value,conflict) VALUES(?,?,?,0)

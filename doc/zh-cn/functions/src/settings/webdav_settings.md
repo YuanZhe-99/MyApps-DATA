@@ -1,5 +1,7 @@
 # lib/src/settings/webdav_settings.dart
 
+给 `webDavStatusOf` 传入 `replica` 后，待发、发布中和冲突状态均来自 SQLite。启用后将 `allowForce` 设为 false。通过[设置面板](replica_panel.md)完成启用及审阅。
+
 ## 声明
 
 | 声明 | 职责 |

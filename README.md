@@ -10,6 +10,12 @@ transactions, independent incremental archives and conditional WebDAV publicatio
 configured application root. The [file-backed timeline](doc/en-us/functions/src/replica/module_timeline.md)
 can be enabled independently while existing file synchronization remains active.
 
+Use [ReplicaWorkspace](doc/en-us/functions/src/replica/workspace.md) to bind an
+application's modules, backups and ZIP transfers to SQLite. The
+[setup panel](doc/en-us/functions/src/settings/replica_panel.md) checks a server,
+previews a candidate and switches only after confirmation. The original root
+files and old cloud data remain separate from the new library.
+
 The package provides shared sync-progress and wake-lock helpers, JSON preservation, generic record
 merging, atomic file replacement with optional serialized write queues, the WebDAV transport client
 and generic sync engine (ordered app modules, upload-lock lifecycle, base snapshots, conflict

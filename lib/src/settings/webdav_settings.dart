@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../sync/auto_sync_scheduler.dart';
+import '../replica/replica.dart' show ReplicaStatus;
 
 /// A detached view of scheduler progress. No diagnostic strings or endpoints.
 typedef WebDavStatusSnapshot = ({
@@ -18,12 +19,18 @@ typedef WebDavStatusSnapshot = ({
 /// Returns: An immutable view for a single build.
 /// Side effects: None.
 /// Notes: A transient fault must not hide earlier unresolved conflicts.
-WebDavStatusSnapshot webDavStatusOf(AutoSyncScheduler scheduler) => (
-  pending: scheduler.hasPendingLocalChanges,
-  uncertain: scheduler.hasUncertainWrites,
-  conflict:
-      scheduler.hasPendingConflicts ||
-      scheduler.hasUnresolvedPersistedConflicts,
+WebDavStatusSnapshot webDavStatusOf(
+  AutoSyncScheduler scheduler, {
+  ReplicaStatus? replica,
+}) => (
+  pending: replica == null
+      ? scheduler.hasPendingLocalChanges
+      : replica.pending > 0,
+  uncertain: replica?.publishing ?? scheduler.hasUncertainWrites,
+  conflict: replica != null
+      ? replica.conflicts > 0
+      : scheduler.hasPendingConflicts ||
+            scheduler.hasUnresolvedPersistedConflicts,
   failed: scheduler.lastError != null,
   warnings: scheduler.lastWarnings.length,
   lastSuccess: scheduler.lastSuccessAt,
@@ -168,6 +175,7 @@ class MyAppsWebDavSyncActions extends StatelessWidget {
   final VoidCallback onSync;
   final VoidCallback onUpload;
   final VoidCallback onDownload;
+  final bool allowForce;
 
   /// Purpose: Bind manual and force sync actions without moving domain policy.
   /// Inputs: Labels, busy state and callbacks. Returns: Actions. Side effects: None.
@@ -182,6 +190,7 @@ class MyAppsWebDavSyncActions extends StatelessWidget {
     required this.onSync,
     required this.onUpload,
     required this.onDownload,
+    this.allowForce = true,
   });
 
   /// Purpose: Render sync and force action controls.
@@ -202,19 +211,21 @@ class MyAppsWebDavSyncActions extends StatelessWidget {
             : const Icon(Icons.sync),
         label: Text(syncing ? syncingLabel : syncLabel),
       ),
-      const SizedBox(height: 12),
-      _pairedActions(
-        OutlinedButton.icon(
-          onPressed: syncing ? null : onUpload,
-          icon: const Icon(Icons.upload, size: 18),
-          label: Text(uploadLabel),
+      if (allowForce) ...[
+        const SizedBox(height: 12),
+        _pairedActions(
+          OutlinedButton.icon(
+            onPressed: syncing ? null : onUpload,
+            icon: const Icon(Icons.upload, size: 18),
+            label: Text(uploadLabel),
+          ),
+          OutlinedButton.icon(
+            onPressed: syncing ? null : onDownload,
+            icon: const Icon(Icons.download, size: 18),
+            label: Text(downloadLabel),
+          ),
         ),
-        OutlinedButton.icon(
-          onPressed: syncing ? null : onDownload,
-          icon: const Icon(Icons.download, size: 18),
-          label: Text(downloadLabel),
-        ),
-      ),
+      ],
     ],
   );
 }

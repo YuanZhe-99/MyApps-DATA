@@ -17,11 +17,13 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:path/path.dart' as p;
 
 import '../modules/data_module.dart';
+import '../replica/replica.dart';
 import '../storage/atomic_io.dart';
 import '../storage/storage_adapter.dart';
 import '../webdav/sync_coordinator.dart';
@@ -57,6 +59,7 @@ class ZipTransfer {
   /// default to MyDay's strict behavior.
   ZipTransfer({
     required this.storage,
+    this.workspace,
     required this.modules,
     required this.archiveNamePrefix,
     this.rejectUnknownEntries = true,
@@ -71,6 +74,7 @@ class ZipTransfer {
 
   /// App-supplied active storage root.
   final StorageAdapter storage;
+  final ReplicaWorkspace? workspace;
 
   /// Ordered app module registry; iteration order is the export entry order
   /// and identifies which archive entries count as data files (M3).
@@ -139,26 +143,37 @@ class ZipTransfer {
     try {
       final appDir = await storage.getAppDir();
       final archive = Archive();
-
-      for (final module in modules.modules) {
-        final file = File(p.join(appDir.path, module.fileName));
-        if (await file.exists()) {
-          final bytes = await file.readAsBytes();
-          archive.addFile(ArchiveFile(module.fileName, bytes.length, bytes));
+      final snapshot = await workspace?.export(appDir);
+      if (snapshot != null) {
+        for (final e in snapshot.documents.entries) {
+          final bytes = utf8.encode(e.value);
+          archive.addFile(ArchiveFile(e.key, bytes.length, bytes));
         }
-      }
+        for (final e in snapshot.images.entries) {
+          archive.addFile(
+            ArchiveFile('images/${e.key}', e.value.length, e.value),
+          );
+        }
+      } else {
+        for (final module in modules.modules) {
+          final file = File(p.join(appDir.path, module.fileName));
+          if (await file.exists()) {
+            final bytes = await file.readAsBytes();
+            archive.addFile(ArchiveFile(module.fileName, bytes.length, bytes));
+          }
+        }
 
-      final imagesDir = Directory(p.join(appDir.path, _imagesDirName));
-      if (await imagesDir.exists()) {
-        await for (final entity in imagesDir.list()) {
-          if (entity is File) {
-            final bytes = await entity.readAsBytes();
-            final name = 'images/${p.basename(entity.path)}';
-            archive.addFile(ArchiveFile(name, bytes.length, bytes));
+        final imagesDir = Directory(p.join(appDir.path, _imagesDirName));
+        if (await imagesDir.exists()) {
+          await for (final entity in imagesDir.list()) {
+            if (entity is File) {
+              final bytes = await entity.readAsBytes();
+              final name = 'images/${p.basename(entity.path)}';
+              archive.addFile(ArchiveFile(name, bytes.length, bytes));
+            }
           }
         }
       }
-
       final zipData = ZipEncoder().encode(archive);
       final stamp = _formatStamp(_clock());
       final outFile = File(p.join(destDir, '$archiveNamePrefix$stamp.zip'));
@@ -228,32 +243,49 @@ class ZipTransfer {
       // P1-20: Drain any active sync before replacing local files so an
       // in-flight sync cannot overwrite the imported archive.
       final imported = await SyncOperationCoordinator.forDirectory(appDir)
-          .runExclusiveAfterDraining<bool>(SyncOperationKind.zipImport, () async {
-            for (final item in dataWrites.entries) {
-              final target = File(p.join(appDir.path, item.key));
-              if (!_isInside(appRoot, target.absolute.path)) return false;
-              await _writeBytes(target, item.value);
-            }
-
-            for (final item in imageWrites.entries) {
-              final target = File(
-                p.join(appDir.path, _imagesDirName, item.key),
-              );
-              if (!_isInside(appRoot, target.absolute.path)) return false;
-              await _writeBytes(target, item.value);
-            }
-
-            if (dataWrites.isNotEmpty) {
-              try {
-                await const SyncJournalStore().invalidateAfterLocalReplace(
+          .runExclusiveAfterDraining<bool>(
+            SyncOperationKind.zipImport,
+            () async {
+              if (await workspace?.enabled(appDir) ?? false) {
+                return workspace!.replace(
                   appDir,
-                  'zipImport',
-                  _clock().toUtc(),
+                  {
+                    for (final e in dataWrites.entries)
+                      e.key: utf8.decode(e.value),
+                  },
+                  {
+                    for (final e in imageWrites.entries)
+                      e.key: Uint8List.fromList(e.value),
+                  },
+                  restore: false,
                 );
-              } catch (_) {}
-            }
-            return true;
-          });
+              }
+              for (final item in dataWrites.entries) {
+                final target = File(p.join(appDir.path, item.key));
+                if (!_isInside(appRoot, target.absolute.path)) return false;
+                await _writeBytes(target, item.value);
+              }
+
+              for (final item in imageWrites.entries) {
+                final target = File(
+                  p.join(appDir.path, _imagesDirName, item.key),
+                );
+                if (!_isInside(appRoot, target.absolute.path)) return false;
+                await _writeBytes(target, item.value);
+              }
+
+              if (dataWrites.isNotEmpty) {
+                try {
+                  await const SyncJournalStore().invalidateAfterLocalReplace(
+                    appDir,
+                    'zipImport',
+                    _clock().toUtc(),
+                  );
+                } catch (_) {}
+              }
+              return true;
+            },
+          );
       if (!imported) return false;
 
       await onAfterImport?.call();

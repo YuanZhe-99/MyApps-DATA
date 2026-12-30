@@ -1,5 +1,7 @@
 # lib/src/backup/backup_engine.dart
 
+With an active `workspace`, full backups use a consistent registered snapshot. Incremental points use the revision log. Restore stages all selected files and images, saves protection, then replaces records atomically. Approval is required before publishing a restore.
+
 With a [ModuleTimeline](../replica/module_timeline.md), `incrementalBackupEnabled` selects v3 for new manual and daily backups. It defaults to false. `BackupInfo.changedRecords` distinguishes points from legacy bundles. Both formats remain visible and restorable. Before restoring a point over existing modules, the engine verifies the source and captures a protection point with expiration disabled. Each format has its own retention and resource store.
 
 Generic local backup engine (P2.7), reconciled from the three apps' `backup_service.dart`

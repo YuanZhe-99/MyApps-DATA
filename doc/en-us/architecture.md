@@ -26,13 +26,26 @@ validation in each application's documentation.
 
 `Replica` owns a local SQLite database on a worker isolate. A commit records the current
 values, a revision and its pending changes in one transaction. The database belongs to one
-application and one binding. It must reside on a local filesystem outside the legacy data
-directory. `ReplicaTimeline` stores independent checkpoints and deltas. `ReplicaSync` publishes
+application and one binding. Use a dedicated directory on a local filesystem.
+`ReplicaTimeline` stores independent checkpoints and deltas. `ReplicaSync` publishes
 immutable objects before a conditional update to `CURRENT.json` beneath the application's
 configured `remotePath/v2/`. Registration is create-only and happens last. Opening a replica
 does not start a migration, enable sync or change the existing file-based engines.
 `ModuleTimeline` also lets hosts with live JSON files make independent v3 backups without
 switching the live store. The device-local format switch defaults to off.
+
+`ReplicaWorkspace` coordinates opt-in activation. Stage candidates in `.replica-v2/`, close
+the checked writer and rename the selected directory to `active` as the switch. Registered
+module reads and writes now use SQLite. Existing files stay in place for the previous client.
+Route image storage through `assets()`, profile reads through `profileDirectory`, and registered
+data through `read`, `write` and `transaction`. Supply the same workspace to the backup, ZIP,
+WebDAV configuration and scheduler adapters. Do not move an open WAL with a file copier.
+
+The setup panel shows the resolved directory before sending a probe. The probe checks exclusive
+creation and conditional replacement with two competing writes. A failing probe stops setup.
+The probe cannot certify server durability through a power loss. The server can read stored
+objects. Use HTTPS. There is no silent rollback to the file protocol or automatic removal of
+old objects. The compressed and expanded pack limits are each 64 MiB.
 
 ## The behavior contract
 

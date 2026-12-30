@@ -12,12 +12,15 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 import 'package:uuid/uuid.dart';
 
 import '../json/json_preservation.dart';
 import '../modules/data_module.dart';
+import '../storage/atomic_io.dart';
+import '../storage/storage_adapter.dart';
 import '../sync/auto_sync_scheduler.dart';
 import '../webdav/sync_coordinator.dart';
 import '../webdav/sync_journal.dart';
@@ -30,6 +33,9 @@ part 'transport.dart';
 part 'sync.dart';
 part 'migration.dart';
 part 'module_timeline.dart';
+part 'documents.dart';
+part 'workspace.dart';
+part 'setup.dart';
 
 /// The application supplies both parts. An ID alone is never a conflict key.
 typedef ReplicaKey = ({String module, String id});

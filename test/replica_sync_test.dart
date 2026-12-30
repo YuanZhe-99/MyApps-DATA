@@ -8,7 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:myapps_data/myapps_data.dart';
 
-class _Server {
+class ReplicaTestServer {
   final files = <String, Uint8List>{};
   final log = <String>[];
   bool weak = false;
@@ -76,7 +76,7 @@ class _Server {
 void main() {
   const key = (module: 'records', id: '1');
   const other = (module: 'records', id: '2');
-  late _Server server;
+  late ReplicaTestServer server;
   late Directory temp;
   late Replica a, b;
   late ReplicaSync first, second;
@@ -101,7 +101,7 @@ void main() {
   setUp(() async {
     temp = await Directory.systemTemp.createTemp('replica-dav-');
     addTearDown(() => temp.delete(recursive: true));
-    server = _Server();
+    server = ReplicaTestServer();
     addTearDown(server.client.close);
     a = await open('a');
     b = await open('b');

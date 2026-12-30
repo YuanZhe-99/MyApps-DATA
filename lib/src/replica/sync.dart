@@ -215,6 +215,7 @@ extension _Publication on _Ledger {
           }
         }
       }
+      if (codec != null) verifyIncoming(incoming);
       final removals = <String, int>{};
       for (final entry in incoming.entries) {
         if (entry.value == null && row(entry.key)?['base'] != null) {
@@ -236,6 +237,12 @@ extension _Publication on _Ledger {
                 as int;
         if (entry.value * 5 >= total * 4) protected.add(entry.key);
       }
+      final domain = codec != null && !joining
+          ? mergeConcurrent(incoming, protected)
+          : const <ReplicaKey, String?>{};
+      for (final key in domain.keys) {
+        incoming.putIfAbsent(key, () => row(key)?['base'] as String?);
+      }
       for (final e in incoming.entries) {
         final key = e.key;
         final old = row(key);
@@ -243,12 +250,17 @@ extension _Publication on _Ledger {
         final base = old?['base'] as String?;
         final remote = e.value;
         final wasConflicted = old?['conflict'] == 1;
-        if (!joining && base == remote) continue;
+        if (!joining && base == remote && !domain.containsKey(key)) continue;
         final requiresReview = remote == null && protected.contains(key.module);
         final diverged =
+            !domain.containsKey(key) &&
             (value != base || wasConflicted || requiresReview) &&
             value != remote;
-        final next = diverged ? value : remote;
+        final next = domain.containsKey(key)
+            ? domain[key]
+            : diverged
+            ? value
+            : remote;
         final ancestor = wasConflicted ? old!['ancestor'] : base;
         db.execute(
           'INSERT OR REPLACE INTO items(module,id,value,base,conflict,ancestor) VALUES(?,?,?,?,?,?)',
@@ -263,6 +275,7 @@ extension _Publication on _Ledger {
         );
         if (next != value || diverged || wasConflicted) delta[key] = next;
       }
+      if (codec != null) reconcileDocuments(delta);
       record('remote', delta);
     }
     db.execute('DELETE FROM outgoing');
@@ -355,6 +368,7 @@ final class ReplicaSync {
   final http.Client? _client;
   SyncCancellationToken? _active;
   String? _checkedDataset;
+  DateTime? _probedUntil;
 
   /// Purpose: Bind automatic sync to durable local commits and app lifecycle.
   /// Inputs: A live preference gate and optional network recovery events.
@@ -447,6 +461,20 @@ final class ReplicaSync {
   /// Notes: Does not create a dataset or touch legacy data.
   Future<void> probe() => _session(_prepare);
 
+  /// Purpose: Inspect registration without reading any legacy data.
+  /// Inputs: None. Returns: Dataset identifier, or null on a missing root.
+  /// Side effects: Reads ROOT once. Notes: Other errors never imply absence.
+  Future<String?> discover() => _session((dav) async {
+    final result = await dav.request(
+      'GET',
+      'ROOT.json',
+      accept: const {200, 404},
+    );
+    return result.status == 404
+        ? null
+        : _identity(_decode(utf8.decode(result.bytes))!, replica.appId);
+  });
+
   /// Purpose: Prepare only the application's own v2 namespace.
   /// Inputs: Active transport.
   /// Returns: Completion after probing.
@@ -465,9 +493,12 @@ final class ReplicaSync {
   /// Returns: Final durable status including unresolved conflicts.
   /// Side effects: Reads and conditionally publishes v2 content only.
   /// Notes: Automatic callers must leave [initialize] false. A lost bound root is never recreated.
-  Future<ReplicaStatus> sync({bool initialize = false}) => _session((
-    dav,
-  ) async {
+  Future<ReplicaStatus> sync({
+    bool initialize = false,
+    bool createOnly = false,
+    bool pullOnly = false,
+    String? expectedDataset,
+  }) => _session((dav) async {
     final cursor = await replica._cursor(dav.endpoint);
     var id = cursor.status.dataset;
     if (id == null) {
@@ -478,24 +509,38 @@ final class ReplicaSync {
       );
       if (root.status == 404) {
         if (!initialize) throw StateError('Explicit initialization required');
-        await _prepare(dav);
+        if (!(_probedUntil?.isAfter(DateTime.now()) ?? false)) {
+          await _prepare(dav);
+        }
+        _probedUntil = null;
         final batch =
             cursor.outgoing ??
             (await replica._freeze(dav.endpoint, _uuid.v4(), null))!;
         id = await _register(dav, batch);
+        if (createOnly &&
+            id != (batch.header['head'] as ReplicaValue)['dataset']) {
+          throw StateError('Another device registered first');
+        }
       } else {
+        if (createOnly) throw StateError('Another device registered first');
         id = _identity(_decode(utf8.decode(root.bytes))!, replica.appId);
+        if (expectedDataset != null && expectedDataset != id) {
+          throw StateError('Remote registration changed');
+        }
         await dav.probe();
       }
-    } else if (_checkedDataset != id) {
+    } else if (_checkedDataset != id || expectedDataset != null) {
       final root = await dav.request('GET', 'ROOT.json');
       if (_identity(_decode(utf8.decode(root.bytes))!, replica.appId) != id) {
         throw StateError('Remote registration changed');
       }
     }
+    if (expectedDataset != null && expectedDataset != id) {
+      throw StateError('Remote registration changed');
+    }
     _checkedDataset = id;
     for (var attempt = 0; attempt < 2; attempt++) {
-      if (await _round(dav, id)) return replica.status();
+      if (await _round(dav, id, pullOnly: pullOnly)) return replica.status();
     }
     throw const ReplicaHttpException(412, null);
   });
@@ -569,7 +614,7 @@ final class ReplicaSync {
   /// Returns: False only when an observed competing write needs a bounded retry.
   /// Side effects: Transfers and applies validated changes.
   /// Notes: An ambiguous PUT leaves its exact bytes in SQLite for the next session.
-  Future<bool> _round(_Dav dav, String id) async {
+  Future<bool> _round(_Dav dav, String id, {required bool pullOnly}) async {
     final endpoint = dav.endpoint;
     var view = await replica._cursor(endpoint);
     final target = 'datasets/$id/CURRENT.json';
@@ -653,6 +698,7 @@ final class ReplicaSync {
       }
       await replica._accept(endpoint, current, tag, incoming);
     }
+    if (pullOnly) return true;
     final batch = await replica._freeze(endpoint, id, tag);
     if (batch == null) return true;
     final next = batch.header['head'] as ReplicaValue;

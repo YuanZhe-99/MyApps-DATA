@@ -1,5 +1,7 @@
 # lib/src/replica/sync.dart
 
+`discover` reads only the registration. `createOnly` rejects a competing winner, `expectedDataset` detects a changed identity and `pullOnly` stages a remote snapshot without sending local differences. Managed acceptance validates the new remote baseline before updating any row.
+
 `ReplicaSync` requires a current authorization callback. `probe` tests the configured application collection. `sync()` joins or updates the existing registration. Only `sync(initialize: true)` may register a reviewed candidate. `scheduler` produces a stopped lifecycle scheduler with save debounce, a one-minute minimum interval and no automatic registration.
 
 `_session`, `_prepare` and `_register` isolate app paths, probe preconditions, upload and verify a complete candidate, then exclusively create `v2/ROOT.json`. `_identity`, `_descriptor` and `_segments` validate version metadata. `_round` and `_upload` transfer objects before replacing `CURRENT.json` with a strong precondition. Each manifest retains the most recent receipt per writer. The index folds into a checkpoint after 32 segments.

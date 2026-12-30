@@ -22,6 +22,7 @@ import 'package:uuid/uuid.dart';
 
 import '../json/json_preservation.dart';
 import '../modules/data_module.dart';
+import '../replica/replica.dart';
 import '../storage/atomic_io.dart';
 import '../storage/storage_adapter.dart';
 import 'sync_coordinator.dart';
@@ -355,6 +356,7 @@ class WebDavSyncEngine {
   /// sticky local-change flag, and progress state used by existing facades.
   WebDavSyncEngine({
     required this.storage,
+    this.workspace,
     required this.modules,
     required this.defaultRemotePath,
     this.failFastOnDownloadError = false,
@@ -384,6 +386,7 @@ class WebDavSyncEngine {
 
   /// App-supplied active storage root.
   final StorageAdapter storage;
+  final ReplicaWorkspace? workspace;
 
   /// Ordered app module registry.
   final ModuleRegistry modules;
@@ -516,7 +519,12 @@ class WebDavSyncEngine {
   Future<ConfigLoadResult> loadConfigDetailed() async {
     try {
       final appDir = await storage.getAppDir();
-      final file = File(p.join(appDir.path, _configFileName));
+      final file = File(
+        p.join(
+          ReplicaWorkspace.protocolDirectory(appDir).path,
+          _configFileName,
+        ),
+      );
       if (!await file.exists()) {
         return const ConfigLoadResult(status: ConfigLoadStatus.notFound);
       }
@@ -578,8 +586,13 @@ class WebDavSyncEngine {
   /// Notes: Uses compact jsonEncode to preserve the existing config format.
   Future<void> saveConfig(WebDAVConfig config) async {
     final appDir = await storage.getAppDir();
+    if (workspace != null && !await workspace!.accepts(config)) {
+      throw StateError('Different sync target');
+    }
     final previous = await loadConfig();
-    final file = File(p.join(appDir.path, _configFileName));
+    final file = File(
+      p.join(ReplicaWorkspace.protocolDirectory(appDir).path, _configFileName),
+    );
     await atomicWriteString(file, jsonEncode(config.toJson()));
     if (previous != null) {
       final prevId = SyncEndpointIdentity.fromConfig(
@@ -609,7 +622,20 @@ class WebDavSyncEngine {
     SyncOperationCoordinator.forDirectory(
       appDir,
     ).bumpConfigGeneration('WebDAV configuration deleted');
-    final file = File(p.join(appDir.path, _configFileName));
+    final owner = ReplicaWorkspace.protocolDirectory(appDir);
+    final file = File(p.join(owner.path, _configFileName));
+    if (!identical(owner, appDir) && workspace != null) {
+      // Disconnect must not leave a second copy of this account's credentials.
+      final previous = File(p.join(appDir.path, _configFileName));
+      if (await previous.exists()) {
+        final old =
+            jsonDecode(await previous.readAsString()) as Map<String, dynamic>;
+        old['remotePath'] ??= defaultRemotePath;
+        if (await workspace!.accepts(WebDAVConfig.fromJson(old))) {
+          await previous.delete();
+        }
+      }
+    }
     if (await file.exists()) await file.delete();
   }
 
@@ -670,6 +696,15 @@ class WebDavSyncEngine {
         (token) async {
           _activeCancelToken = token;
           try {
+            if (!identical(
+              ReplicaWorkspace.protocolDirectory(appDir),
+              appDir,
+            )) {
+              return const EngineSyncResult(
+                success: false,
+                error: 'Record sync required',
+              );
+            }
             return await _syncLocked(
               config,
               appDir: appDir,
@@ -752,6 +787,12 @@ class WebDavSyncEngine {
         (token) async {
           _activeCancelToken = token;
           try {
+            if (!identical(
+              ReplicaWorkspace.protocolDirectory(appDir),
+              appDir,
+            )) {
+              return false;
+            }
             return await _finalizePendingSyncLocked(
               config,
               appDir: appDir,
@@ -806,6 +847,15 @@ class WebDavSyncEngine {
         (token) async {
           _activeCancelToken = token;
           try {
+            if (!identical(
+              ReplicaWorkspace.protocolDirectory(appDir),
+              appDir,
+            )) {
+              return const EngineSyncResult(
+                success: false,
+                error: 'Record sync required',
+              );
+            }
             return await _forceUploadLocked(
               config,
               appDir: appDir,
@@ -874,6 +924,15 @@ class WebDavSyncEngine {
         (token) async {
           _activeCancelToken = token;
           try {
+            if (!identical(
+              ReplicaWorkspace.protocolDirectory(appDir),
+              appDir,
+            )) {
+              return const EngineSyncResult(
+                success: false,
+                error: 'Record sync required',
+              );
+            }
             return await _forceDownloadLocked(
               config,
               appDir: appDir,
@@ -1177,13 +1236,16 @@ class WebDavSyncEngine {
 
       // Track modules whose remote disappeared when local+base existed so
       // multi-module remote disappearance can be caught before uploading.
-      final pendingLocalOnlyUploads = <({
-        int index,
-        DataModule module,
-        String localRaw,
-        String localHash,
-        bool hadBase,
-      })>[];
+      final pendingLocalOnlyUploads =
+          <
+            ({
+              int index,
+              DataModule module,
+              String localRaw,
+              String localHash,
+              bool hadBase,
+            })
+          >[];
 
       for (var index = 0; index < modules.modules.length; index++) {
         checkCanContinue();
@@ -3481,7 +3543,8 @@ class WebDavSyncEngine {
     final write = await client.writeRemoteUploadLock(
       lock,
       ifMatchEtag: remote.etag,
-      ifNoneMatchAll: remoteLock == null && !remote.isCorrupt && remote.etag == null,
+      ifNoneMatchAll:
+          remoteLock == null && !remote.isCorrupt && remote.etag == null,
     );
     if (write.error != null) {
       return (
@@ -3551,8 +3614,7 @@ class WebDavSyncEngine {
     if (remoteLock != null &&
         !remoteLock.matches(session.clientId, session.token) &&
         !remoteLock.isExpired(now)) {
-      const msg =
-          'Another device is uploading; retry after the lock expires.';
+      const msg = 'Another device is uploading; retry after the lock expires.';
       lease.markLost(msg);
       return msg;
     }

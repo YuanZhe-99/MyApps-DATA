@@ -1,5 +1,7 @@
 # lib/src/backup/backup_engine.dart
 
+启用 `workspace` 后，全量备份读取注册模块的一致快照，增量备份读取修订日志。恢复暂存所选文件和图片，建立保护点，再原子替换记录。恢复后必须明确批准才能发布。
+
 接入 [ModuleTimeline](../replica/module_timeline.md) 后，`incrementalBackupEnabled` 决定新手动及每日备份是否使用 v3，默认关闭。`BackupInfo.changedRecords` 区分恢复点与旧备份包。两种格式均可列出和恢复。在用恢复点覆盖现有模块前，引擎会校验来源并在不触发过期清理的情况下创建保护点。每种格式独立管理保留策略和资源。
 
 泛型本地备份引擎（P2.7），从三个应用的 `backup_service.dart` 实现（feature-matrix §J）调和而成。备份格式 v2 捆绑存储逐模块的原始 JSON 字符串，外加一个 `_imageRefs` 映射，指向内容寻址的 `backups/blobs/<sha256><ext>` 存储，带引用计数 GC；带内联 base64 `_images` 的旧 v1 捆绑仍可恢复。

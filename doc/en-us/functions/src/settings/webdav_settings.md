@@ -1,5 +1,7 @@
 # lib/src/settings/webdav_settings.dart
 
+Pass `replica` to `webDavStatusOf` to read pending, publication and conflict state directly from SQLite. Set `allowForce` to false after activation. Use [the setup panel](replica_panel.md) for activation and review.
+
 ## Declarations
 
 | Declaration | Responsibility |
