@@ -661,9 +661,18 @@ void main() {
           timeline: ModuleTimeline(a.appId, a.codec),
           defaultRemotePath: '/fixture',
         );
-        final full = (await backups.createBackup())!;
-        backups.incremental = true;
-        final point = (await backups.createBackup())!;
+        final initial = (await backups.createBackup())!;
+        await a.write(file(a, 'tasks'), doc('changed'), atomicWriteString);
+        final original = (await backups.createBackup())!;
+        expect(
+          jsonDecode(await original.readAsString())['chain'],
+          hasLength(2),
+        );
+        await backups.deleteBackup(initial);
+        final point = (await backups.listBackups()).single.file;
+        expect(jsonDecode(await point.readAsString())['chain'], hasLength(1));
+        await a.close();
+        expect((await backups.createBackup())!.path, point.path);
         final zip = ZipTransfer(
           storage: a.storage,
           modules: a.codec.registry,
@@ -679,7 +688,7 @@ void main() {
           isFalse,
         );
         await a.approveRestore(a.state.value!.revision);
-        expect((await backups.restoreBackup(full)).ok, isTrue);
+        expect((await backups.restoreBackup(original)).ok, isTrue);
         expect(await zip.importZip(exported), isTrue);
         expect(
           jsonDecode((await a.read(file(a)))!),

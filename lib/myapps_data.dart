@@ -48,7 +48,7 @@ export 'src/modules/data_module.dart';
 export 'src/webdav/sync_coordinator.dart';
 export 'src/webdav/sync_journal.dart';
 export 'src/webdav/sync_engine.dart';
-// P2.7: local backup engine (v2 blob store, GC, retention, v1/v2 restore).
+// Local backup history, compaction, retention and restore.
 export 'src/backup/backup_engine.dart';
 // P2.8: ZIP data transfer engine (registry allowlist, traversal rejection).
 export 'src/data/zip_transfer.dart';

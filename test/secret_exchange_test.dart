@@ -448,12 +448,15 @@ void main() {
       File(p.join(root.path, 'settings.json')).writeAsStringSync('{}');
       await store.setKey('provider:a', 'sk-should-not-leak');
 
-      final backup = await BackupEngine(
+      final backupEngine = BackupEngine(
         storage: _TestStorage(root),
         modules: registry,
         defaultRemotePath: _remotePath,
-      ).createBackup();
-      expect(backup!.readAsStringSync(), isNot(contains('sk-should-not')));
+      );
+      final backup = (await backupEngine.createBackup())!;
+      final contents = await backupEngine.timeline.bundle(root, backup);
+      expect(contents.keys, ['settings.json']);
+      expect(contents.toString(), isNot(contains('sk-should-not')));
 
       final dest = await Directory.systemTemp.createTemp('myapps_zip_');
       try {

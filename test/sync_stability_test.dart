@@ -1434,8 +1434,8 @@ void main() {
       expect(syncResult.success, isFalse);
       expect(syncResult.errorCategory, SyncErrorCategory.cancelled);
       expect(
-        await File(p.join(dir.path, 'records.json')).readAsString(),
-        initial,
+        jsonDecode(await File(p.join(dir.path, 'records.json')).readAsString()),
+        jsonDecode(initial),
       );
     });
 

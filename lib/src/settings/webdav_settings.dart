@@ -170,30 +170,20 @@ class MyAppsWebDavSyncActions extends StatelessWidget {
   final bool syncing;
   final String syncLabel;
   final String syncingLabel;
-  final String uploadLabel;
-  final String downloadLabel;
   final VoidCallback onSync;
-  final VoidCallback onUpload;
-  final VoidCallback onDownload;
-  final bool allowForce;
 
-  /// Purpose: Bind manual and force sync actions without moving domain policy.
+  /// Purpose: Bind the manual sync action.
   /// Inputs: Labels, busy state and callbacks. Returns: Actions. Side effects: None.
-  /// Notes: Caller confirms force operations and handles conflicts.
+  /// Notes: The caller owns conflict review.
   const MyAppsWebDavSyncActions({
     super.key,
     required this.syncing,
     required this.syncLabel,
     required this.syncingLabel,
-    required this.uploadLabel,
-    required this.downloadLabel,
     required this.onSync,
-    required this.onUpload,
-    required this.onDownload,
-    this.allowForce = true,
   });
 
-  /// Purpose: Render sync and force action controls.
+  /// Purpose: Render the single sync action.
   /// Inputs: context. Returns: Action column. Side effects: Supplied callbacks.
   /// Notes: All actions disable while sync is running.
   @override
@@ -211,21 +201,6 @@ class MyAppsWebDavSyncActions extends StatelessWidget {
             : const Icon(Icons.sync),
         label: Text(syncing ? syncingLabel : syncLabel),
       ),
-      if (allowForce) ...[
-        const SizedBox(height: 12),
-        _pairedActions(
-          OutlinedButton.icon(
-            onPressed: syncing ? null : onUpload,
-            icon: const Icon(Icons.upload, size: 18),
-            label: Text(uploadLabel),
-          ),
-          OutlinedButton.icon(
-            onPressed: syncing ? null : onDownload,
-            icon: const Icon(Icons.download, size: 18),
-            label: Text(downloadLabel),
-          ),
-        ),
-      ],
     ],
   );
 }

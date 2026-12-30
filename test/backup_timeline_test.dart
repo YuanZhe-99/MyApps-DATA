@@ -42,8 +42,6 @@ void main() {
           note: 'Only this device',
           latestLabel: 'Latest backup',
           historyLabel: 'History',
-          fullLabel: 'Full',
-          incrementalLabel: 'Incremental',
           protectionLabel: 'Before restore',
           changedLabel: (count) => '$count changes',
           createLabel: 'Create backup',
@@ -61,7 +59,7 @@ void main() {
   );
 
   testWidgets(
-    'mixed history filters, marks protected points and dispatches the selected row',
+    'one history marks protected points and dispatches the selected row',
     (tester) async {
       BackupInfo? restored;
       BackupInfo? removed;
@@ -90,10 +88,9 @@ void main() {
       await tester.tap(find.text('Delete'));
       await tester.pumpAndSettle();
       expect(removed, same(bad));
-      await tester.tap(find.text('Incremental'));
-      await tester.pumpAndSettle();
-      expect(find.text('Corrupt'), findsNothing);
-      await tester.tap(find.byType(PopupMenuButton<bool>));
+      expect(find.byType(FilterChip), findsNothing);
+      expect(find.text('Corrupt'), findsOneWidget);
+      await tester.tap(find.byType(PopupMenuButton<bool>).at(1));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Restore'));
       await tester.pumpAndSettle();

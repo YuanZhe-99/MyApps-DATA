@@ -1,13 +1,8 @@
 # lib/src/backup/backup_engine.dart
 
-With an active `workspace`, full backups use a consistent registered snapshot. Incremental points use the revision log. Restore stages all selected files and images, saves protection, then replaces records atomically. Approval is required before publishing a restore.
+Manual, daily and protection backups use the same local timeline. The first point is a checkpoint. Later points store changed rows, explicit deletions and references to shared images. Existing standalone bundles are supported for recovery.
 
-With a [ModuleTimeline](../replica/module_timeline.md), `incrementalBackupEnabled` selects v3 for new manual and daily backups. It defaults to false. `BackupInfo.changedRecords` distinguishes points from legacy bundles. Both formats remain visible and restorable. Before restoring a point over existing modules, the engine verifies the source and captures a protection point with expiration disabled. Each format has its own retention and resource store.
-
-Generic local backup engine (P2.7), reconciled from the three apps' `backup_service.dart`
-implementations (feature-matrix §J). Backup format v2 bundles store per-module raw JSON strings
-plus an `_imageRefs` map pointing at a content-addressed `backups/blobs/<sha256><ext>` store with
-reference-counted GC; legacy v1 bundles with inline base64 `_images` remain restorable.
+`BackupEngine` uses the supplied [ModuleTimeline](../replica/module_timeline.md), the workspace codec or one header per registered JSON document. An active SQLite workspace reads revisions directly. `loadSettings` ignores `incrementalBackupEnabled` and `saveSettings` removes it while preserving unrelated preferences.
 
 ## Declarations
 
@@ -24,10 +19,9 @@ reference-counted GC; legacy v1 bundles with inline base64 `_images` remain rest
 | `BackupEngine.loadSettings` | method | A | Read `autoBackupEnabled`/`backupRetentionDays` from config. |
 | `BackupEngine.saveSettings` | method | A | Persist both keys, preserving unrelated config keys. |
 | `BackupEngine._getBackupDir` | private method | A | Resolve/create `backups/`. |
-| `BackupEngine._getBlobDir` | private method | A | Resolve/create `backups/blobs/`. |
-| `BackupEngine._formatStamp` | private static method | A | Format `yyyyMMdd_HHmmss` without `intl`. |
+| `BackupEngine._getBlobDir` | private method | A | Resolve the historical blob path without creating it. |
 | `BackupEngine._parseStamp` | private static method | A | Strictly parse the filename stamp. |
-| `BackupEngine.createBackup` | method | A | Write a v2 bundle atomically, then retention + blob GC. |
+| `BackupEngine.createBackup` | method | A | Capture or reuse a point and apply retention. |
 | `BackupEngine.runAutoBackupIfNeeded` | method | A | Guarded once-per-day auto-backup. |
 | `BackupEngine.listBackups` | method | A | List newest-first with corrupt flags and blob sizes. |
 | `BackupEngine.getBackupModules` | method | A | Report module ids present in a bundle. |
@@ -36,32 +30,23 @@ reference-counted GC; legacy v1 bundles with inline base64 `_images` remain rest
 | `BackupEngine._saveWebDavConfig` | private method | A | Persist `webdav_config.json` atomically. |
 | `BackupEngine._enableAutoSyncAfterUntouchedRestore` | private method | A | Best-effort auto-sync re-enable. |
 | `BackupEngine.restoreBackup` | method | A | Validate-then-write restore with I5 auto-sync toggle. |
-| `BackupEngine.deleteBackup` | method | A | Delete a bundle, then garbage collect blobs. |
+| `BackupEngine.deleteBackup` | method | A | Compact affected chains or remove a historical bundle. |
 | `BackupEngine._cleanOldBackups` | private method | A | Age-based retention (0 = forever) via a light stamp/mtime listing. |
 | `BackupEngine._collectUnreferencedBlobs` | private method | A | Conservative reference-counted blob GC. |
 
-## Bundle format (fixed, I2/C8)
+## Archive formats
 
-`createBackup` writes `backups/backup_<yyyyMMdd_HHmmss>.json` containing exactly
-`{'_backupFormat': 2}`, one key per existing module file holding its raw JSON text as a string
-(registry order), and `_imageRefs` (`'images/<name>' -> '<sha256><ext>'`) only when images exist.
-There is no `createdAt` and no `modules` field (correction C8). `_images` is legacy v1 read-only.
+New manifests use format 3 beneath `backups/timeline-v3/`. Each name is the SHA-256 of its contents. `BackupInfo.changedRecords` is null for existing `backup_*.json` files, which may reference blobs via `_imageRefs` or include base64 in `_images`.
 
 ## Retention
 
-After the bundle is written, `createBackup` runs retention inside its own try/catch: a cleanup
-failure can no longer turn a successful backup into a `null` result (1.0.3). `_cleanOldBackups`
-lists `backup_*.json` directly and dates each file by its filename stamp (mtime when the stamp is
-malformed) instead of calling `listBackups`, so no bundle is parsed - expired corrupt bundles are
-removed too - and each delete is isolated, so one locked file does not stop the pass.
+Deleting or expiring a point folds its changes into the next surviving child. The child becomes a checkpoint if its base was removed, or a delta from its closest remaining ancestor. The archive lock covers validation, publication and the SQLite cursor update. Reclaim only objects unused by all surviving points.
+
+Keep the current point even when an unchanged capture reuses an older date. With a positive retention period `_cleanOldBackups` also expires historical bundles by filename date or modification time.
 
 ## Blob store and GC
 
-Images are sha256-content-addressed under `backups/blobs/`; identical bytes across any number of
-backups share one physical blob (write skipped when it already exists). GC runs after every create
-and delete, is reference-counted across every remaining bundle, aborts the whole pass when any
-bundle is unparseable (J10), and never deletes blobs younger than `blobGcGrace` (default 10
-minutes, J9) so a concurrent `createBackup` is never raced.
+After bundle deletion or expiration, the historical store under `backups/blobs/` keeps referenced blobs and files younger than `blobGcGrace`. Unreadable references stop collection. Timeline images have an independent store.
 
 ## Restore
 
@@ -80,16 +65,11 @@ selected. Otherwise images always restore.
 When `webdav_config.json` exists, is configured, and has `autoSync: true`, `restoreBackup`
 disables auto-sync BEFORE the first file write. If the restore then fails with
 `wroteAnything == false` (local data provably untouched), auto-sync is re-enabled best-effort; in
-every other outcome it stays off. The post-restore force-upload offer remains app-side UI.
+every other outcome it stays off. The workspace requires explicit approval to publish restored data.
 
 ## Auto-backup
 
-`runAutoBackupIfNeeded` is re-entrancy guarded, reloads settings each call, and creates at most
-one backup per calendar day. The "already backed up today" check scans bundle filenames and
-ignores corrupt bundles. If `createBackup()` returns null, the next trigger retries even in the
-same process on the same day (J14/J15). No `lastBackupAt` key is
-persisted (L3). The host owns the trigger cadence, through a scheduler hook or
-another application service.
+`runAutoBackupIfNeeded` checks the daily preference and readable timeline headers. It coalesces concurrent checks and can retry after a failed capture. The host owns the cadence.
 
 ## 1.2.0 sync coordination
 

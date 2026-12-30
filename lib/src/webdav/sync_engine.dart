@@ -697,13 +697,32 @@ class WebDavSyncEngine {
           _activeCancelToken = token;
           try {
             if (!identical(
-              ReplicaWorkspace.protocolDirectory(appDir),
-              appDir,
-            )) {
+                  ReplicaWorkspace.protocolDirectory(appDir),
+                  appDir,
+                ) ||
+                (workspace != null && !await workspace!.needsRecovery())) {
               return const EngineSyncResult(
                 success: false,
                 error: 'Record sync required',
               );
+            }
+            if (workspace != null) {
+              const journal = SyncJournalStore();
+              final endpoint = SyncEndpointIdentity.fromConfig(
+                config,
+                defaultRemotePath: defaultRemotePath,
+              );
+              final previous = await journal.readEndpointIdentity(appDir);
+              final pending = await journal.readJournal(appDir);
+              if (previous != null && previous != endpoint ||
+                  pending != null &&
+                      pending.hasUncertainWrites &&
+                      pending.endpointId != endpoint.fingerprint) {
+                return const EngineSyncResult(
+                  success: false,
+                  error: 'Original sync destination required',
+                );
+              }
             }
             return await _syncLocked(
               config,
@@ -829,6 +848,12 @@ class WebDavSyncEngine {
     WebDAVConfig config, {
     SyncCancellationToken? cancellationToken,
   }) async {
+    if (workspace != null) {
+      return const EngineSyncResult(
+        success: false,
+        error: 'Force upload unavailable',
+      );
+    }
     if (_syncing) {
       return const EngineSyncResult(
         success: false,
@@ -906,6 +931,12 @@ class WebDavSyncEngine {
     WebDAVConfig config, {
     SyncCancellationToken? cancellationToken,
   }) async {
+    if (workspace != null) {
+      return const EngineSyncResult(
+        success: false,
+        error: 'Force download unavailable',
+      );
+    }
     if (_syncing) {
       return const EngineSyncResult(
         success: false,

@@ -6,7 +6,7 @@ An optional `pauseForPreview` hook drains host background writers before reading
 
 When a reviewed local source changes, the wizard stays at step three while refreshing. The user can instead return to the source picker without running another server probe.
 
-`MyAppsReplicaPanel.build` uses host-provided `ReplicaLabels` and the live workspace status. `_open` presents `_ReplicaFlow`. Its `createState` constructs `_ReplicaFlowState` with `labels` and `workspace` getters. The host receives a reload callback after a successful switch, review or restore approval.
+The preview shows the configured folder. The transport owns the internal subfolder. `MyAppsReplicaPanel.build` uses host-provided `ReplicaLabels` and the live workspace status. `_open` presents `_ReplicaFlow`. Its `createState` constructs `_ReplicaFlowState` with `labels` and `workspace` getters. The host receives a reload callback after a successful switch, review or restore approval.
 
 `_run` guards asynchronous actions. `_check` obtains consent, `_prepare` creates a private preview and `_show` stores the review. `build` renders a scrollable screen with `_row` for each difference. `_apply` uses explicit choices and the reviewed revision. `dispose` releases a cancelled candidate.
 

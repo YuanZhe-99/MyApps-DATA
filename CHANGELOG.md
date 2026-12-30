@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.0 - 2026-12-30
+
+- Use one local backup timeline for manual, scheduled and pre-restore captures. Reuse unchanged points and keep existing standalone bundles readable. Remove the format selector and standalone bundle writer.
+- Fold deleted or expired points into the next retained snapshots. Verify replacement chains and images before retiring the originals, preserve timestamps and advance the SQLite archive cursor. Reuse image verification within a single locked cleanup.
+- Present one WebDAV setup flow. Require an active library for ordinary synchronization, keep manual recovery for unfinished file operations and reject forced overwrites on workspace-backed connections.
+
 ## 1.4.2 - 2026-12-30
 
 - Preserve complete ordered lists when a declared grouping key repeats. Keep strict checks for unique record IDs and match extension fields to the correct occurrence.

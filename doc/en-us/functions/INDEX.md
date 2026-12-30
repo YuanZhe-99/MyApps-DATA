@@ -24,14 +24,14 @@ path with `lib/` dropped and `.dart` replaced by `.md`.
 |---|---|---|---|
 | `lib/myapps_data.dart` | [myapps_data.md](myapps_data.md) | 1 | 1 |
 | `lib/src/settings/backup_timeline.dart` | [src/settings/backup_timeline.md](src/settings/backup_timeline.md) | 6 | 6 |
-| `lib/src/replica/workspace.dart` | [src/replica/workspace.md](src/replica/workspace.md) | 29 | 29 |
+| `lib/src/replica/workspace.dart` | [src/replica/workspace.md](src/replica/workspace.md) | 30 | 30 |
 | `lib/src/replica/documents.dart` | [src/replica/documents.md](src/replica/documents.md) | 19 | 19 |
 | `lib/src/replica/setup.dart` | [src/replica/setup.md](src/replica/setup.md) | 22 | 22 |
 | `lib/src/settings/replica_panel.dart` | [src/settings/replica_panel.md](src/settings/replica_panel.md) | 23 | 23 |
 | `lib/src/replica/replica.dart` | [src/replica/replica.md](src/replica/replica.md) | 27 | 27 |
 | `lib/src/replica/ledger.dart` | [src/replica/ledger.md](src/replica/ledger.md) | 20 | 20 |
 | `lib/src/replica/migration.dart` | [src/replica/migration.md](src/replica/migration.md) | 9 | 9 |
-| `lib/src/replica/module_timeline.dart` | [src/replica/module_timeline.md](src/replica/module_timeline.md) | 14 | 14 |
+| `lib/src/replica/module_timeline.dart` | [src/replica/module_timeline.md](src/replica/module_timeline.md) | 16 | 16 |
 | `lib/src/replica/timeline.dart` | [src/replica/timeline.md](src/replica/timeline.md) | 17 | 17 |
 | `lib/src/replica/sync.dart` | [src/replica/sync.md](src/replica/sync.md) | 26 | 26 |
 | `lib/src/replica/transport.dart` | [src/replica/transport.md](src/replica/transport.md) | 17 | 17 |
@@ -48,7 +48,7 @@ path with `lib/` dropped and `.dart` replaced by `.md`.
 | `lib/src/webdav/sync_coordinator.dart` | [src/webdav/sync_coordinator.md](src/webdav/sync_coordinator.md) | 28 | 28 |
 | `lib/src/webdav/sync_journal.dart` | [src/webdav/sync_journal.md](src/webdav/sync_journal.md) | 46 | 46 |
 | `lib/src/webdav/sync_engine.dart` | [src/webdav/sync_engine.md](src/webdav/sync_engine.md) | 72 | 72 |
-| `lib/src/backup/backup_engine.dart` | [src/backup/backup_engine.md](src/backup/backup_engine.md) | 26 | 26 |
+| `lib/src/backup/backup_engine.dart` | [src/backup/backup_engine.md](src/backup/backup_engine.md) | 25 | 25 |
 | `lib/src/data/zip_transfer.dart` | [src/data/zip_transfer.md](src/data/zip_transfer.md) | 9 | 9 |
 | `lib/src/sync/auto_sync_scheduler.dart` | [src/sync/auto_sync_scheduler.md](src/sync/auto_sync_scheduler.md) | 43 | 43 |
 | `lib/src/webdav/endpoint_security.dart` | [src/webdav/endpoint_security.md](src/webdav/endpoint_security.md) | 13 | 13 |

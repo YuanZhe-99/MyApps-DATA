@@ -16,8 +16,6 @@ class MyAppsBackupTimeline extends StatefulWidget {
     required this.note,
     required this.latestLabel,
     required this.historyLabel,
-    required this.fullLabel,
-    required this.incrementalLabel,
     required this.protectionLabel,
     required this.changedLabel,
     required this.createLabel,
@@ -34,7 +32,7 @@ class MyAppsBackupTimeline extends StatefulWidget {
 
   final List<BackupInfo> backups;
   final Widget settings;
-  final String note, latestLabel, historyLabel, fullLabel, incrementalLabel;
+  final String note, latestLabel, historyLabel;
   final String protectionLabel, createLabel, emptyLabel, corruptLabel;
   final String restoreLabel, deleteLabel, failureLabel;
   final String Function(int count) changedLabel;
@@ -42,17 +40,16 @@ class MyAppsBackupTimeline extends StatefulWidget {
   final Future<void> Function(BackupInfo backup) onRestore, onDelete;
   final EdgeInsets padding;
 
-  /// Purpose: Hold the current selection and in-flight action.
+  /// Purpose: Hold the in-flight action.
   /// Inputs: None.
   /// Returns: The page state.
   /// Side effects: None.
-  /// Notes: Each settings pane owns its own filter.
+  /// Notes: All available recovery points share one list.
   @override
   State<MyAppsBackupTimeline> createState() => _BackupTimelineState();
 }
 
 class _BackupTimelineState extends State<MyAppsBackupTimeline> {
-  bool? _incremental;
   bool _busy = false;
 
   /// Purpose: Keep creation, deletion and recovery mutually exclusive in the UI.
@@ -76,7 +73,7 @@ class _BackupTimelineState extends State<MyAppsBackupTimeline> {
     }
   }
 
-  /// Purpose: Render daily groups with a latest-point summary and format filter.
+  /// Purpose: Render daily groups and a latest-point summary.
   /// Inputs: Current locale, text scale and color scheme.
   /// Returns: A lazy list of backup actions and entries.
   /// Side effects: Only explicit interactions start work.
@@ -87,15 +84,7 @@ class _BackupTimelineState extends State<MyAppsBackupTimeline> {
     final colors = theme.colorScheme;
     final local = MaterialLocalizations.of(context);
     final latest = widget.backups.where((item) => !item.corrupt).firstOrNull;
-    final mixed =
-        widget.backups.any((b) => b.changedRecords == null) &&
-        widget.backups.any((b) => b.changedRecords != null);
-    final filter = mixed ? _incremental : null;
-    final visible = filter == null
-        ? widget.backups
-        : widget.backups
-              .where((b) => (b.changedRecords != null) == filter)
-              .toList(growable: false);
+    final visible = widget.backups;
     return ListView.builder(
       padding: widget.padding,
       itemCount: 1 + visible.length,
@@ -169,32 +158,6 @@ class _BackupTimelineState extends State<MyAppsBackupTimeline> {
                   style: theme.textTheme.titleMedium,
                 ),
               ),
-              if (mixed)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      for (final incremental in [false, true])
-                        FilterChip(
-                          label: Text(
-                            incremental
-                                ? widget.incrementalLabel
-                                : widget.fullLabel,
-                          ),
-                          selected: filter == incremental,
-                          onSelected: _busy
-                              ? null
-                              : (active) => setState(
-                                  () => _incremental = active
-                                      ? incremental
-                                      : null,
-                                ),
-                        ),
-                    ],
-                  ),
-                ),
             ],
           );
         }
@@ -206,17 +169,11 @@ class _BackupTimelineState extends State<MyAppsBackupTimeline> {
         final last =
             index == visible.length ||
             !DateUtils.isSameDay(date, visible[index].date.toLocal());
-        final label = item.beforeRestore
-            ? widget.protectionLabel
-            : item.changedRecords == null
-            ? widget.fullLabel
-            : widget.incrementalLabel;
+        final time = TimeOfDay.fromDateTime(date).format(context);
         final icon = item.corrupt
             ? Icons.error_outline
             : item.beforeRestore
             ? Icons.shield_outlined
-            : item.changedRecords == null
-            ? Icons.inventory_2_outlined
             : Icons.history;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -254,7 +211,9 @@ class _BackupTimelineState extends State<MyAppsBackupTimeline> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            '${TimeOfDay.fromDateTime(date).format(context)} · $label',
+                            item.beforeRestore
+                                ? '$time · ${widget.protectionLabel}'
+                                : time,
                             style: theme.textTheme.titleSmall,
                           ),
                           const SizedBox(height: 3),

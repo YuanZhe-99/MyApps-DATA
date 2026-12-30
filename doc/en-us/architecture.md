@@ -32,7 +32,7 @@ immutable objects before a conditional update to `CURRENT.json` beneath the appl
 configured `remotePath/v2/`. Registration is create-only and happens last. Opening a replica
 does not start a migration, enable sync or change the existing file-based engines.
 `ModuleTimeline` also lets hosts with live JSON files make independent v3 backups without
-switching the live store. The device-local format switch defaults to off.
+switching the live store. All local backups follow this timeline.
 
 `ReplicaWorkspace` coordinates opt-in activation. Stage candidates in `.replica-v2/`, close
 the checked writer and rename the selected directory to `active` as the switch. Registered
@@ -72,7 +72,7 @@ The settings and consent widgets use Flutter's standalone `material_ui` package.
 Supply its theme and localization delegates when embedding them.
 
 Common data-management settings presentation lives in `lib/src/settings/`.
-WebDAV connection fields, save/test controls, manual/force sync controls,
+WebDAV connection fields, save/test controls, manual sync controls,
 automatic-sync preference and disconnect affordances are shared. Applications
 inject domain-specific content and retain operation and confirmation callbacks.
 Action tiles and backup preferences accept application labels, status and callbacks;
@@ -133,13 +133,7 @@ The remaining engine areas provide:
   multi-module 404 guardrails, bounded concurrent local re-merge, conflict finalization
   re-verification/re-merge, two-phase validated force download with rollback, sticky local-change
   signal, integrity-checked additive image sync, and optional recovery-point hooks.
-- `lib/src/backup/backup_engine.dart`: `BackupEngine` v2 bundle creation (per-module raw JSON
-  strings + `_imageRefs`, no `createdAt`/`modules`), sha256 content-addressed blob store with
-  reference-counted GC (10-minute grace, abort-on-unparseable), age-based retention, guarded daily
-  auto-backup, corrupt-bundle flagging, validate-before-write v1/v2 restore coordinated through
-  `SyncOperationCoordinator` (cancelling/draining active syncs and invalidating stale journals
-  around the I5 auto-sync-disable interplay), the synthetic `images` module knob, and the tolerant
-  image-key sanitizer (J17).
+- `lib/src/backup/backup_engine.dart` — Manual, daily and protection backups use the same local timeline. The first point is a checkpoint. Later points store changed rows, explicit deletions and references to shared images. Existing standalone bundles are supported for recovery. Deleting or expiring a point folds its changes into the next surviving child. The child becomes a checkpoint if its base was removed, or a delta from its closest remaining ancestor. The archive lock covers validation, publication and the SQLite cursor update. Reclaim only objects unused by all surviving points.
 - `lib/src/data/zip_transfer.dart`: `ZipTransfer` registry-driven ZIP export (module files +
   `images/<basename>`, per-app archive name prefix) and two-phase validated import coordinated
   through `SyncOperationCoordinator` with strict traversal rejection, configurable leniency knobs

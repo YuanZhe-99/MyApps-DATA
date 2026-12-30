@@ -1,6 +1,6 @@
 name: myapps_data
 description: Shared WebDAV sync & data-management package for MyAnime/MyDay/MyDevice/MyNihongo/MyTranscribe.
-version: 1.4.2
+version: 1.5.0
 publish_to: 'none'
 
 environment:

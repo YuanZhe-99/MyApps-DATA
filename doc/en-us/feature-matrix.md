@@ -97,7 +97,9 @@ parse, merge and write. Paths and module contents remain application-owned.
 
 ## J. Backup
 
-V2 bundles store raw module JSON and `_imageRefs`; legacy v1 uses `_images`.
+Manual, daily and protection backups use the same local timeline. The first point is a checkpoint. Later points store changed rows, explicit deletions and references to shared images. Existing standalone bundles are supported for recovery.
+
+Historical bundles store raw module JSON and `_imageRefs`; legacy v1 uses `_images`.
 Content-addressed blobs use reference-counted garbage collection, a default
 10-minute grace and abort-on-unparseable behavior. Retention and daily backup
 guards remain configurable. Restore validates selected modules before writing and

@@ -25,7 +25,7 @@ lib/shared/services/import_export_service.dart
 独立保存检查点和增量。`ReplicaSync` 先上传不可变对象，再在应用配置的 `remotePath/v2/` 下
 有条件地更新 `CURRENT.json`。首次登记只允许创建，且最后执行。打开数据库不会触发迁移、
 开启同步或改变现有的文件引擎。`ModuleTimeline` 支持仍使用 JSON 文件的宿主独立创建 v3 备份，
-无需切换活动存储。设备本地的增量格式开关默认关闭。
+无需切换活动存储。所有本机备份均使用这份时间线。
 
 `ReplicaWorkspace` 负责用户主动选择的切换流程。在 `.replica-v2/` 中创建并校验候选库，关闭写入连接后，把选中的目录重命名为 `active` 完成切换。注册模块改用 SQLite 读写，原文件保留供旧版读取。图片经 `assets()` 访问，个人资料经 `profileDirectory` 读取，业务数据通过 `read`、`write` 和 `transaction` 读写。备份、ZIP、WebDAV 配置及调度器适配层共用此工作区。不得用文件复制器移动正在运行的 WAL 数据库。
 
@@ -75,7 +75,7 @@ WebDAV 隐私提醒、同步暂停提示和按设备确认契约均为共享内�
 - `lib/src/webdav/sync_coordinator.dart`：按目录隔离的 `SyncOperationCoordinator`、`SyncCancellationToken`、`SyncCancelledException`、`SyncOperationKind` 与尽力而为的操作系统建议锁 `SyncProcessLock`（1.2.0），在不修改任何应用门面签名的前提下统一协调同步、冲突提交、强制操作、备份恢复和 ZIP 导入的互斥与取消。
 - `lib/src/webdav/sync_journal.dart`：`SyncJournalStore`、`SyncJournalEntry`、`SyncModuleCheckpoint`、`SyncEndpointIdentity`、`PersistedPendingConflict`、`PersistedSyncState`、`SyncDiagnosticEvent`、`SyncErrorCategory`、`SyncHealthState` 与 `SyncModulePhase`（1.2.0），在 `.sync_base/` 下提供设备本地崩溃恢复事务日志、按端点隔离的基线命名空间、持久化冲突/健康状态及脱敏诊断日志。
 - `lib/src/webdav/sync_engine.dart`：`WebDavSyncEngine` 的配置/基线/客户端 ID 持久化、严格 `(clientId, token)` 上传锁生命周期（含心跳失锁中止与服务器时钟偏差校正）、安全远端替换（`SafeUploadStrategy`、Nextcloud Chunking NG v2 与临时文件 `MOVE`）、未知写入结果核对、全路径模块校验、异常大规模删除与多模块 404 防护、有界并发本地重合并、冲突最终化重合并/重校验、带回滚的两阶段强制下载、粘性本地变更信号、带完整性检查的引用图像同步及可选恢复点钩子。
-- `lib/src/backup/backup_engine.dart`：`BackupEngine` v2 捆绑创建、sha256 内容寻址 blob 存储并带引用计数 GC（10 分钟宽限、遇不可解析中止）、按龄保留、受守卫的每日自动备份、损坏捆绑标记、写前校验 v1/v2 恢复，并通过 `SyncOperationCoordinator` 在写入前取消并排空活跃同步、写后使陈旧同步日志失效（保留 I5 自动同步禁用交互）、合成 `images` 模块开关以及宽容的图像键净化器（J17）。
+- `lib/src/backup/backup_engine.dart` — 手动备份、每日备份与还原前的保护点共用一份本机时间线。首份备份是检查点，后续保存变更记录、显式删除及共享图片引用。已有独立备份包仍可用于还原。 删除或过期的节点会并入下一保留节点。若没有保留的祖先，后继成为检查点，否则只保存相对最近保留祖先的差异。验证、发布和 SQLite 游标更新共用归档锁，只回收所有保留节点均不再使用的对象。
 - `lib/src/data/zip_transfer.dart`：`ZipTransfer` 注册表驱动 ZIP 导出（模块文件 + `images/<basename>`、按应用的归档名前缀）和两阶段校验导入，通过 `SyncOperationCoordinator` 排空活跃同步并使陈旧日志失效，采用严格路径穿越拒绝，带可配置的宽容开关（`rejectUnknownEntries`、`strictUtf8`、`validateBeforeWrite`、`atomicWrites`）和可选的导入后钩子。
 - `lib/src/sync/auto_sync_scheduler.dart`：`AutoSyncScheduler` 生命周期观察、防抖（30 秒，3 分钟 `maxDebounceWait` 上限）、周期（15 分钟）自动同步核心，具备脏代数追踪（`dirtyGeneration`/`completedGeneration`）、代数安全的 `stop()`/`drain()`、尊重 `Retry-After` 的任务级指数退避、网络恢复触发（`notifyNetworkRestored`/`connectivityStream`）、可选持久化状态、异常隔离的重载/状态监听器及应用钩子。
 - `lib/src/webdav/endpoint_security.dart`：纯函数安全端点策略（`evaluateEndpointSecurity`/`evaluateEndpointUrl`），每个判定都带具名原因和传输类别，由隐私提醒和密钥通道共用。HTTPS、私有网络、Tailscale `*.ts.net` 和 EasyTier `*.et.net` 默认通过；公网明文 HTTP 主机只能通过设备本地受信任列表放行，应用须在 `showMyAppsTrustedHostWarning`（`lib/src/settings/trusted_host_warning.dart`）确认后才能加入该列表。

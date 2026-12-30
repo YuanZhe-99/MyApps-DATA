@@ -124,6 +124,22 @@ final class ReplicaWorkspace implements StorageAdapter {
   /// Side effects: May reopen the worker. Notes: Missing or corrupt SQLite never falls back to v1.
   Future<bool> enabled([Directory? dir]) async => await _current(dir) != null;
 
+  /// Purpose: Identify a pending file operation that must finish before setup.
+  /// Inputs: None. Returns: Whether the host should offer manual recovery.
+  /// Side effects: Reads the previous session's local journal only.
+  /// Notes: A saved account by itself never authorizes file synchronization.
+  Future<bool> needsRecovery() async {
+    final dir = await storage.getAppDir();
+    if (await enabled(dir)) return false;
+    try {
+      await _checkLegacy(dir);
+      return false;
+    } on ReplicaSetupException catch (error) {
+      return error.issue == ReplicaSetupIssue.legacyConflict ||
+          error.issue == ReplicaSetupIssue.legacyUncertain;
+    }
+  }
+
   /// Purpose: Supply the directory for local image views and new staged images.
   /// Inputs: None. Returns: The original directory or a private projection.
   /// Side effects: Repairs interrupted projections. Notes: Original v1 media remains isolated.

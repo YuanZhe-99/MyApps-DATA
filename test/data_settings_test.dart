@@ -6,10 +6,10 @@ import 'package:myapps_data/myapps_data.dart';
 /// Inputs: None. Returns: None. Side effects: Registers tests.
 /// Notes: No engine or persistence is needed.
 void main() {
-  testWidgets('incremental preference is distinct from the daily schedule', (
+  testWidgets('the only backup switch controls the daily schedule', (
     tester,
   ) async {
-    bool? incremental;
+    bool? daily;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -17,10 +17,7 @@ void main() {
             autoBackupTitle: 'Daily',
             autoBackupDescription: 'Daily backup',
             autoBackup: false,
-            onAutoBackupChanged: (_) => fail('unexpected daily change'),
-            incrementalTitle: 'Incremental',
-            incrementalDescription: 'Keep the entire folder',
-            onIncrementalChanged: (value) => incremental = value,
+            onAutoBackupChanged: (value) => daily = value,
             retentionTitle: 'Keep',
             retentionDays: 7,
             retentionOptions: const [7],
@@ -30,8 +27,9 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text('Incremental'));
-    expect(incremental, isTrue);
+    expect(find.byType(SwitchListTile), findsOneWidget);
+    await tester.tap(find.text('Daily'));
+    expect(daily, isTrue);
     expect(tester.takeException(), isNull);
   });
 

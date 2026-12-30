@@ -521,7 +521,6 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
             pathSegments: [
               ...uri.pathSegments.where((s) => s.isNotEmpty),
               ...config.remotePath.split('/').where((s) => s.isNotEmpty),
-              'v2',
               '',
             ],
           );

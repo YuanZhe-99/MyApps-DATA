@@ -105,20 +105,13 @@ extension _Documents on _Ledger {
       }
       final saved = _archive(this, root, protect ? 'beforeRestore' : null);
       final id = saved?.id ?? get(cursor)!;
-      if (retention > 0 && saved != null) {
-        final cutoff = DateTime.now().subtract(Duration(days: retention));
-        final entries = timeline._entries(dir);
-        final expired = entries.where(
-          (e) =>
-              !e.corrupt &&
-              e.date.isBefore(cutoff) &&
-              p.basenameWithoutExtension(e.file.path) != id,
-        );
-        if (expired.isNotEmpty) {
-          timeline._remove(dir, expired.map((e) => e.file), automatic: true);
-        }
-      }
-      return File(p.join(root, 'points', '$id.json'));
+      return timeline._expire(
+        dir,
+        DateTime.now(),
+        retention,
+        File(p.join(root, 'points', '$id.json')),
+        ledger: this,
+      );
     });
   }
 

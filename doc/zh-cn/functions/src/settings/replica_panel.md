@@ -6,7 +6,7 @@
 
 已审阅的本机来源变化时，向导在刷新期间保持第三步。用户也可返回来源选择，复用原来的服务器检查结果。
 
-`MyAppsReplicaPanel.build` 读取宿主提供的 `ReplicaLabels` 和实时工作区状态。`_open` 展示 `_ReplicaFlow`。其 `createState` 创建 `_ReplicaFlowState`，通过 `labels` 和 `workspace` 访问文案与工作区。成功切换、完成冲突审阅或批准恢复后，宿主收到刷新回调。
+预览显示用户指定的目录，内部子目录由传输层管理。`MyAppsReplicaPanel.build` 读取宿主提供的 `ReplicaLabels` 和实时工作区状态。`_open` 展示 `_ReplicaFlow`。其 `createState` 创建 `_ReplicaFlowState`，通过 `labels` 和 `workspace` 访问文案与工作区。成功切换、完成冲突审阅或批准恢复后，宿主收到刷新回调。
 
 `_run` 防止异步操作重复触发。`_check` 获取授权，`_prepare` 创建独立预览，`_show` 保存审阅状态。`build` 展示可滚动界面，`_row` 展示每一项差异。`_apply` 应用用户选择及已核对的版本，`dispose` 释放取消的候选库。
 

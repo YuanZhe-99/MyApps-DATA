@@ -6,18 +6,14 @@
 /// Side effects: Performs local file-system I/O under `<appDir>/backups/`,
 /// reads and writes `storage_config.json` backup keys through the adapter,
 /// and toggles `webdav_config.json` auto-sync around restores (I5).
-/// Notes: Backup format v2 bundles store per-module raw JSON strings plus an
-/// `_imageRefs` map pointing at a content-addressed
-/// `backups/blobs/<sha256><ext>` store with reference-counted GC. Legacy v1
-/// bundles with inline base64 `_images` remain restorable. The engine never
-/// writes `createdAt` or `modules` fields (correction C8).
+/// Notes: All new backups use the timeline. Existing JSON bundles and their
+/// inline or content-addressed images remain readable for recovery.
 library;
 
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../modules/data_module.dart';
@@ -125,21 +121,30 @@ class BackupEngine {
     required this.storage,
     required this.modules,
     required this.defaultRemotePath,
-    this.timeline,
+    ModuleTimeline? timeline,
     this.workspace,
     this.syntheticImagesModule = false,
     this.blobGcGrace = const Duration(minutes: 10),
     this.probeMaxBytes = 4 * 1024 * 1024,
     BackupClock? clock,
-  }) : _clock = clock ?? DateTime.now;
+  }) : _clock = clock ?? DateTime.now,
+       timeline =
+           timeline ??
+           ModuleTimeline(
+             workspace?.appId ?? defaultRemotePath,
+             workspace?.codec ??
+                 ReplicaMigration(modules, {
+                   for (final module in modules.modules) module.moduleId: {},
+                 }),
+           );
 
   static const _backupDirName = 'backups';
   static const _blobSubDirName = 'blobs';
   static const _imagesDirName = 'images';
   static const _webDavConfigFileName = 'webdav_config.json';
 
-  /// Backup bundle format version written by [createBackup] (J4).
-  static const formatVersion = 2;
+  /// Recovery point format written by [createBackup].
+  static const formatVersion = 3;
 
   /// `storage_config.json` key for the auto-backup switch (L1).
   static const autoBackupEnabledKey = 'autoBackupEnabled';
@@ -158,11 +163,10 @@ class BackupEngine {
   /// maps and therefore bundle key order and restore write order.
   final ModuleRegistry modules;
 
-  /// Optional record converter for new backups and existing v3 points.
-  final ModuleTimeline? timeline;
-  bool incremental = false;
+  /// Hosts without a record layout use a single header per registered module.
+  final ModuleTimeline timeline;
   bool _capturing = false;
-  static const _incrementalKey = 'incrementalBackupEnabled';
+  final _moved = <String, File>{};
 
   /// Per-app fallback WebDAV path applied when a persisted config lacks the
   /// `remotePath` key, mirroring the sync engine's config load.
@@ -203,7 +207,6 @@ class BackupEngine {
   Future<void> loadSettings() async {
     final config = await storage.readConfig();
     autoBackupEnabled = config[autoBackupEnabledKey] as bool? ?? false;
-    incremental = timeline != null && config[_incrementalKey] == true;
     retentionDays = config[backupRetentionDaysKey] as int? ?? 0;
   }
 
@@ -217,10 +220,7 @@ class BackupEngine {
     final config = await storage.readConfig();
     config[autoBackupEnabledKey] = autoBackupEnabled;
     config[backupRetentionDaysKey] = retentionDays;
-    if (timeline != null &&
-        (incremental || config.containsKey(_incrementalKey))) {
-      config[_incrementalKey] = incremental;
-    }
+    config.remove('incrementalBackupEnabled');
     await storage.writeConfig(config);
   }
 
@@ -238,31 +238,14 @@ class BackupEngine {
     return dir;
   }
 
-  /// Purpose: Resolve (creating when missing) the shared blob directory.
+  /// Purpose: Resolve the image store for existing bundles.
   /// Inputs: None.
   /// Returns: The `backups/blobs/` directory.
-  /// Side effects: Creates the directory when missing.
-  /// Notes: Internal helper.
+  /// Side effects: None on a timeline-only installation.
+  /// Notes: The writer never creates a legacy blob store.
   Future<Directory> _getBlobDir() async {
     final backupDir = await _getBackupDir();
-    final dir = Directory(p.join(backupDir.path, _blobSubDirName));
-    if (!await dir.exists()) {
-      await dir.create(recursive: true);
-    }
-    return dir;
-  }
-
-  /// Purpose: Format a local timestamp as `yyyyMMdd_HHmmss`.
-  /// Inputs: [value].
-  /// Returns: The backup filename timestamp.
-  /// Side effects: None.
-  /// Notes: Matches the apps' `DateFormat('yyyyMMdd_HHmmss')` output without
-  /// taking an `intl` dependency.
-  static String _formatStamp(DateTime value) {
-    String two(int part) => part.toString().padLeft(2, '0');
-    return '${value.year.toString().padLeft(4, '0')}${two(value.month)}'
-        '${two(value.day)}_${two(value.hour)}${two(value.minute)}'
-        '${two(value.second)}';
+    return Directory(p.join(backupDir.path, _blobSubDirName));
   }
 
   /// Purpose: Parse a `yyyyMMdd_HHmmss` backup filename timestamp.
@@ -286,86 +269,27 @@ class BackupEngine {
     );
   }
 
-  /// Purpose: Create a v2 backup or an opt-in v3 recovery point now.
+  /// Purpose: Capture a manual or scheduled recovery point.
   /// Inputs: None.
-  /// Returns: The written bundle file, or null on any failure.
-  /// Side effects: Writes the bundle JSON atomically, deduplicates images
-  /// into `backups/blobs/`, then runs retention cleanup and blob GC.
-  /// Notes: The incremental path reuses an unchanged point. Legacy images are stored once per unique content hash; the bundle only
-  /// records `_imageRefs` so repeated backups stay small (§J5/J6/J8). Once the
-  /// bundle is written, a retention-cleanup failure is swallowed so the new
-  /// file is still returned.
+  /// Returns: A new or reused manifest, or null on capture failure.
+  /// Side effects: Stores changed records and images, then applies retention.
+  /// Notes: Failed captures never fall back to writing a standalone bundle.
   Future<File?> createBackup() async {
     if (_capturing) return null;
     _capturing = true;
     try {
       final appDir = await storage.getAppDir();
-      if (incremental && timeline != null) {
-        final point = await workspace?.archive(appDir, retentionDays);
-        if (point != null) return point;
-        return await timeline!.capture(appDir, _clock(), retentionDays);
-      }
-      final snapshot = await workspace?.export(appDir);
-      final backupDir = await _getBackupDir();
-      final bundle = <String, dynamic>{'_backupFormat': formatVersion};
-
-      if (snapshot != null) {
-        bundle.addAll(snapshot.documents);
-      } else {
-        for (final module in modules.modules) {
-          final file = File(p.join(appDir.path, module.fileName));
-          if (await file.exists()) {
-            bundle[module.fileName] = await file.readAsString();
-          }
+      final point =
+          await workspace?.archive(appDir, retentionDays) ??
+          await timeline.capture(appDir, _clock(), retentionDays);
+      if (retentionDays > 0) {
+        try {
+          await _cleanOldBackups();
+        } catch (_) {
+          // Retention is best effort once a verified point exists.
         }
       }
-
-      // Deduplicate images into the shared blob store and reference them.
-      final imgDir = Directory(p.join(appDir.path, _imagesDirName));
-      if (snapshot != null || await imgDir.exists()) {
-        final blobDir = await _getBlobDir();
-        final refs = <String, String>{};
-        Future<void> addImage(String name, Uint8List bytes) async {
-          final hash = sha256.convert(bytes).toString();
-          final ext = p.extension(name);
-          final blobName = '$hash$ext';
-          final blobFile = File(p.join(blobDir.path, blobName));
-          if (!await blobFile.exists()) {
-            await atomicWriteBytes(blobFile, bytes);
-          }
-          refs['images/$name'] = blobName;
-        }
-
-        if (snapshot != null) {
-          for (final item in snapshot.images.entries) {
-            await addImage(item.key, item.value);
-          }
-        } else {
-          await for (final entity in imgDir.list()) {
-            if (entity is File) {
-              await addImage(
-                p.basename(entity.path),
-                await entity.readAsBytes(),
-              );
-            }
-          }
-        }
-        if (refs.isNotEmpty) bundle['_imageRefs'] = refs;
-      }
-
-      final content = jsonEncode(bundle);
-
-      final stamp = _formatStamp(_clock());
-      final file = File(p.join(backupDir.path, 'backup_$stamp.json'));
-      await atomicWriteString(file, content);
-
-      try {
-        await _cleanOldBackups();
-      } catch (_) {
-        // Retention is best-effort; the new backup already exists.
-      }
-      await _collectUnreferencedBlobs();
-      return file;
+      return point;
     } catch (_) {
       return null;
     } finally {
@@ -400,7 +324,7 @@ class BackupEngine {
         if (!lastDay.isBefore(today)) return;
       }
 
-      final existing = await listBackups();
+      final existing = await timeline.list(await storage.getAppDir());
       final alreadyToday = existing.any((b) {
         if (b.corrupt) return false;
         final d = b.date;
@@ -422,7 +346,7 @@ class BackupEngine {
   /// Purpose: List all backups sorted by date descending.
   /// Inputs: None.
   /// Returns: Backup info entries, newest first.
-  /// Side effects: Creates `backups/` and `backups/blobs/` when missing.
+  /// Side effects: Reads the timeline and any pre-existing bundles.
   /// Notes: Small bundles are parsed to detect corruption and to add the
   /// referenced blob sizes to the displayed size; oversized legacy bundles
   /// are listed by file size alone (§J12/J13).
@@ -432,7 +356,7 @@ class BackupEngine {
     final blobDir = await _getBlobDir();
 
     final files = <BackupInfo>[];
-    await for (final entity in backupDir.list()) {
+    await for (final entity in backupDir.list(followLinks: false)) {
       if (entity is File &&
           p.basename(entity.path).startsWith('backup_') &&
           entity.path.endsWith('.json')) {
@@ -473,20 +397,18 @@ class BackupEngine {
         );
       }
     }
-    if (timeline != null) {
-      final points = await timeline!.list(await storage.getAppDir());
-      for (final point in points) {
-        files.add(
-          BackupInfo(
-            file: point.file,
-            date: point.date,
-            sizeBytes: point.size,
-            changedRecords: point.changes,
-            beforeRestore: point.beforeRestore,
-            corrupt: point.corrupt,
-          ),
-        );
-      }
+    final points = await timeline.list(await storage.getAppDir());
+    for (final point in points) {
+      files.add(
+        BackupInfo(
+          file: point.file,
+          date: point.date,
+          sizeBytes: point.size,
+          changedRecords: point.changes,
+          beforeRestore: point.beforeRestore,
+          corrupt: point.corrupt,
+        ),
+      );
     }
     files.sort((a, b) => b.date.compareTo(a.date));
     return files;
@@ -501,8 +423,8 @@ class BackupEngine {
   Future<List<String>> getBackupModules(File file) async {
     try {
       final dir = await storage.getAppDir();
-      final bundle = timeline?.owns(dir, file) == true
-          ? await timeline!.bundle(dir, file)
+      final bundle = timeline.owns(dir, file)
+          ? await timeline.bundle(dir, _moved[file.absolute.path] ?? file)
           : jsonDecode(await file.readAsString()) as Map<String, dynamic>;
       final result = modules.modules
           .where((module) => bundle.containsKey(module.fileName))
@@ -646,9 +568,9 @@ class BackupEngine {
 
       RestoreResult result;
       try {
-        final isPoint = timeline?.owns(appDir, file) == true;
+        final isPoint = timeline.owns(appDir, file);
         final bundle = isPoint
-            ? await timeline!.bundle(appDir, file)
+            ? await timeline.bundle(appDir, _moved[file.absolute.path] ?? file)
             : jsonDecode(await file.readAsString()) as Map<String, dynamic>;
 
         // Validate every selected payload before writing any file.
@@ -669,7 +591,7 @@ class BackupEngine {
           // Keep the selected point even when it falls outside today's retention window.
           for (final module in modules.modules) {
             if (await File(p.join(appDir.path, module.fileName)).exists()) {
-              await timeline!.capture(appDir, _clock(), 0, beforeRestore: true);
+              await timeline.capture(appDir, _clock(), 0, beforeRestore: true);
               break;
             }
           }
@@ -703,7 +625,7 @@ class BackupEngine {
               final blobName = e.value;
               if (baseName == null || blobName is! String) continue;
               final blobFile = isPoint
-                  ? timeline!.blob(appDir, blobName)
+                  ? timeline.blob(appDir, blobName)
                   : File(p.join(blobDir!.path, p.basename(blobName)));
               if (!await blobFile.exists()) {
                 if (isPoint) {
@@ -790,16 +712,27 @@ class BackupEngine {
   /// Purpose: Delete a specific backup.
   /// Inputs: [file].
   /// Returns: A future completing after deletion and blob GC.
-  /// Side effects: Deletes the bundle, then garbage collects image blobs no
-  /// remaining backup references.
-  /// Notes: None.
+  /// Side effects: Compacts dependent points or removes an existing bundle.
+  /// Notes: Handles held by a caller across a manual merge still identify the same snapshot.
   Future<void> deleteBackup(File file) async {
-    if (timeline != null) {
-      final dir = await storage.getAppDir();
-      if (timeline!.owns(dir, file)) {
-        await timeline!.delete(dir, file);
-        return;
-      }
+    final dir = await storage.getAppDir();
+    if (timeline.owns(dir, file)) {
+      final target = _moved[file.absolute.path] ?? file;
+      final moved = await timeline.delete(dir, target, workspace: workspace);
+      _moved.removeWhere((_, value) => value.path == target.path);
+      _moved.updateAll((_, value) => moved[value.path] ?? value);
+      _moved.addAll(moved);
+      _lastAutoBackup = null;
+      return;
+    }
+    if (!p.equals(
+          file.absolute.parent.path,
+          p.join(dir.absolute.path, _backupDirName),
+        ) ||
+        !p.basename(file.path).startsWith('backup_') ||
+        p.extension(file.path) != '.json' ||
+        await FileSystemEntity.isLink(file.path)) {
+      throw ArgumentError('Foreign backup');
     }
     if (await file.exists()) {
       await file.delete();
@@ -821,7 +754,8 @@ class BackupEngine {
     final cutoff = _clock().subtract(Duration(days: retentionDays));
     final backupDir = await _getBackupDir();
     if (!await backupDir.exists()) return;
-    await for (final entity in backupDir.list()) {
+    var removed = false;
+    await for (final entity in backupDir.list(followLinks: false)) {
       if (entity is! File ||
           !p.basename(entity.path).startsWith('backup_') ||
           !entity.path.endsWith('.json')) {
@@ -834,11 +768,13 @@ class BackupEngine {
             (await entity.stat()).modified;
         if (date.isBefore(cutoff)) {
           await entity.delete();
+          removed = true;
         }
       } catch (_) {
         // Best-effort retention: keep going with the remaining bundles.
       }
     }
+    if (removed) await _collectUnreferencedBlobs();
   }
 
   /// Purpose: Delete image blobs that no remaining backup references.
@@ -852,8 +788,12 @@ class BackupEngine {
   Future<void> _collectUnreferencedBlobs() async {
     try {
       final blobDir = await _getBlobDir();
+      if (!await blobDir.exists() ||
+          await FileSystemEntity.isLink(blobDir.path)) {
+        return;
+      }
       final blobs = <File>[];
-      await for (final entity in blobDir.list()) {
+      await for (final entity in blobDir.list(followLinks: false)) {
         if (entity is File) blobs.add(entity);
       }
       if (blobs.isEmpty) return;

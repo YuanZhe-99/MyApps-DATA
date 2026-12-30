@@ -9,24 +9,22 @@ This content lives here because it is the behavior contract, not project-managem
 
 | # | Invariant |
 |---|---|
-| I1 | Remote WebDAV layout unchanged: same data file names, `images/` subdir, `.lock` file name and JSON schema. An **old app build and a new build syncing against the same server must interoperate**. |
-| I2 | Local formats unchanged: `webdav_config.json`, `.sync_base/*` (incl. `upload_lock.json`), `backups/backup_*.json` (v2 written, v1 restorable), `backups/blobs/`, `storage_config.json` keys. |
+| I1 | Keep the configured application folder. Isolate the record library from previous file data, images and locks. Read file data only for explicit import or unfinished operations. |
+| I2 | Local formats unchanged: `webdav_config.json`, `.sync_base/*` (incl. `upload_lock.json`), `backups/backup_*.json` (restore only), `backups/blobs/`, `storage_config.json` keys. |
 | I3 | Lock semantics: 60 s TTL, 20 s heartbeat, stale-lock takeover rules, no retry on lock writes. Retry: max 2 extra attempts, 1 s/2 s backoff, transient + 5xx only, never 4xx. |
 | I4 | Conflicts are never silently auto-resolved (`autoResolve: false` at every call site, manual and auto-sync alike). |
 | I5 | Restore disables auto-sync in `webdav_config.json` before the first write; re-enables only if `wroteAnything == false`. |
 | I6 | UTC timestamps; pretty-printed JSON (`withIndent('  ')`); unknown JSON fields survive parse→merge→write round trips. |
-| I7 | Each app's existing public service API (`WebDAVService`, `BackupService`, `ImportExportService`, `AutoSyncService` — static classes, incl. `@visibleForTesting appDirProvider`) is preserved via facades so **all existing app tests pass unmodified**. |
+| I7 | Keep service facades and storage adapters. The retired backup format selector has no effect on capture. Overwrite methods retained for compatibility reject requests without I/O. |
 | I8 | User-visible strings (warnings, errors surfaced to UI) are byte-identical, except where an accepted unification below says otherwise. |
 | I9 | All new/moved code carries the Function Explanation Layer doc-comment block; each app's AGENTS.md is updated in the same change set. |
 | I10 | The real Gitea address never appears in any committed file. |
 
 ## Separate protocol and archive versions
 
-I1–I3 continue to govern the file engine. The optional record engine uses its own SQLite
-directory and an app-scoped `v2/` collection. It never acquires the file engine's remote lock.
-An explicit import may read legacy content. The optional `incrementalBackupEnabled` setting
-selects `backups/timeline-v3/` for new local recovery points. Existing bundles and their blobs
-remain independent. The same conflict, consent and restore safeguards apply to the new APIs.
+Manual, daily and protection backups use the same local timeline. The first point is a checkpoint. Later points store changed rows, explicit deletions and references to shared images. Existing standalone bundles are supported for recovery.
+
+I1–I3 govern the file engine. The bound library uses SQLite and the application’s existing `v2/` subfolder. Explicit imports can read file data. Consent, conflict and restore protections remain in force.
 
 ## Unification rule
 

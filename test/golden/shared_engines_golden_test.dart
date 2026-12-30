@@ -717,57 +717,83 @@ void _registerShapeGoldens(_AppShape shape) {
       );
     });
 
-    test('backup v2 bundle layout', () async {
-      final sandbox = await _newSandbox(shape);
-      await sandbox.writeLocal(_dataSet(shape));
-      final image = File(
-        p.join(sandbox.directory.path, 'images', 'cover1.jpg'),
-      );
-      await image.parent.create(recursive: true);
-      await image.writeAsBytes([1, 2, 3]);
-      final engine = BackupEngine(
-        storage: sandbox.storage,
-        modules: sandbox.registry,
-        defaultRemotePath: shape.remotePath,
-        syntheticImagesModule: shape.syntheticImagesModule,
-        clock: () => _fixedNow,
-      );
-
-      final backup = await engine.createBackup();
-
-      expect(backup, isNotNull);
-      final bundle =
-          jsonDecode(await backup!.readAsString()) as Map<String, dynamic>;
-      final blobDir = Directory(
-        p.join(sandbox.directory.path, 'backups', 'blobs'),
-      );
-      final blobs = await blobDir
-          .list()
-          .where((entity) => entity is File)
-          .map((entity) => p.basename(entity.path))
-          .toList();
-      blobs.sort();
-      final dataIsString = shape.modules.length == 1
-          ? '${bundle[shape.modules.single.fileName] is String}'
-          : shape.modules
-                .map(
-                  (module) =>
-                      '${module.fileName}=${bundle[module.fileName] is String}',
-                )
-                .join(',');
-      final actual = StringBuffer()
-        ..writeln('backupFormat: ${bundle['_backupFormat']}')
-        ..writeln('topLevelKeys: ${(bundle.keys.toList()..sort()).join(',')}')
-        ..writeln('hasImageRefs: ${bundle.containsKey('_imageRefs')}')
-        ..writeln(
-          'imageRefKeys: ${((bundle['_imageRefs'] as Map?)?.keys.toList() ?? [])}',
-        )
-        ..writeln('dataIsString: $dataIsString')
-        ..writeln(
-          'blobs: ${blobs.map((name) => name.replaceAll(RegExp('[0-9a-f]{64}'), '<sha256>')).join(',')}',
+    test(
+      'reconstructs registered documents and reads the historical bundle shape',
+      () async {
+        final sandbox = await _newSandbox(shape);
+        await sandbox.writeLocal(_dataSet(shape));
+        final image = File(
+          p.join(sandbox.directory.path, 'images', 'cover1.jpg'),
         );
-      await _expectGolden(shape, 'backup_v2_create', actual.toString());
-    });
+        await image.parent.create(recursive: true);
+        await image.writeAsBytes([1, 2, 3]);
+        final engine = BackupEngine(
+          storage: sandbox.storage,
+          modules: sandbox.registry,
+          defaultRemotePath: shape.remotePath,
+          syntheticImagesModule: shape.syntheticImagesModule,
+          clock: () => _fixedNow,
+        );
+
+        final backup = (await engine.createBackup())!;
+        expect(jsonDecode(await backup.readAsString())['format'], 3);
+        final restored = await engine.timeline.bundle(
+          sandbox.directory,
+          backup,
+        );
+        final expected = _dataSet(shape);
+        for (final name in expected.keys) {
+          expect(
+            jsonDecode(restored[name] as String),
+            jsonDecode(expected[name]!),
+          );
+        }
+        final blobDir = Directory(
+          p.join(sandbox.directory.path, 'backups', 'blobs'),
+        );
+        await blobDir.create(recursive: true);
+        final blob = '${sha256BytesHex(await image.readAsBytes())}.jpg';
+        await image.copy(p.join(blobDir.path, blob));
+        final bundle = {
+          '_backupFormat': 2,
+          ...expected,
+          '_imageRefs': {'images/cover1.jpg': blob},
+        };
+        final history = File(
+          p.join(blobDir.parent.path, 'backup_20260724_120000.json'),
+        );
+        await history.writeAsString(jsonEncode(bundle));
+        await image.delete();
+        expect((await engine.restoreBackup(history)).ok, isTrue);
+        expect(await image.readAsBytes(), [1, 2, 3]);
+        final blobs = await blobDir
+            .list()
+            .where((entity) => entity is File)
+            .map((entity) => p.basename(entity.path))
+            .toList();
+        blobs.sort();
+        final dataIsString = shape.modules.length == 1
+            ? '${bundle[shape.modules.single.fileName] is String}'
+            : shape.modules
+                  .map(
+                    (module) =>
+                        '${module.fileName}=${bundle[module.fileName] is String}',
+                  )
+                  .join(',');
+        final actual = StringBuffer()
+          ..writeln('backupFormat: ${bundle['_backupFormat']}')
+          ..writeln('topLevelKeys: ${(bundle.keys.toList()..sort()).join(',')}')
+          ..writeln('hasImageRefs: ${bundle.containsKey('_imageRefs')}')
+          ..writeln(
+            'imageRefKeys: ${((bundle['_imageRefs'] as Map?)?.keys.toList() ?? [])}',
+          )
+          ..writeln('dataIsString: $dataIsString')
+          ..writeln(
+            'blobs: ${blobs.map((name) => name.replaceAll(RegExp('[0-9a-f]{64}'), '<sha256>')).join(',')}',
+          );
+        await _expectGolden(shape, 'backup_v2_create', actual.toString());
+      },
+    );
 
     test('ZIP export entry list', () async {
       final sandbox = await _newSandbox(shape);

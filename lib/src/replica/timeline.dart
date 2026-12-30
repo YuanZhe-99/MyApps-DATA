@@ -193,11 +193,16 @@ RecoveryPoint? _archive(_Ledger db, String root, String? label) {
 }
 
 /// Purpose: Reconstruct a point using only independent backup objects.
-/// Inputs: Archive location, application and point ID.
+/// Inputs: Archive location, application, point ID and optional verified image sizes.
 /// Returns: Materialized records after validating all referenced content.
 /// Side effects: Reads archive files.
-/// Notes: Missing media fails before live records are replaced.
-ReplicaSnapshot _replay(String root, String app, String id) {
+/// Notes: Share sizes only across reads protected by one archive lock. Restore always rechecks.
+ReplicaSnapshot _replay(
+  String root,
+  String app,
+  String id, {
+  Map<String, int>? verifiedImages,
+}) {
   final point = _manifest(root, app, id);
   int? parent;
   final rows = <ReplicaKey, ReplicaValue>{};
@@ -223,10 +228,13 @@ ReplicaSnapshot _replay(String root, String app, String id) {
   for (final e in rows.entries) {
     if (e.key.module != _images) continue;
     final hash = e.value['sha256'] as String;
-    if (_verified(File(p.join(root, 'blobs', hash)), hash).length !=
-        e.value['bytes']) {
+    final length =
+        verifiedImages?[hash] ??
+        _verified(File(p.join(root, 'blobs', hash)), hash).length;
+    if (length != e.value['bytes']) {
       throw const FormatException('Invalid archived resource');
     }
+    verifiedImages?[hash] = length;
   }
   return (revision: point.info.revision, rows: rows);
 }

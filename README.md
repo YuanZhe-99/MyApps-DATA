@@ -19,8 +19,8 @@ files and old cloud data remain separate from the new library.
 The package provides shared sync-progress and wake-lock helpers, JSON preservation, generic record
 merging, atomic file replacement with optional serialized write queues, the WebDAV transport client
 and generic sync engine (ordered app modules, upload-lock lifecycle, base snapshots, conflict
-finalization, image sync, and force operations), the local backup engine (v2 blob store,
-reference-counted GC, retention, guarded daily auto-backup, and validate-before-write v1/v2 restore
+finalization and image sync), the local backup engine (shared recovery points, verified chain
+compaction, retention, guarded daily auto-backup and recovery from existing bundles
 with the auto-sync-disable safety rule), the ZIP transfer engine (registry-driven export allowlist,
 traversal-safe two-phase import, per-app strictness knobs), and the auto-sync scheduler
 (lifecycle/debounce/periodic core with app hooks preserving each app's trigger topology and side

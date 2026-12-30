@@ -58,11 +58,7 @@ void main() {
                   syncing: false,
                   syncLabel: 'Sync now',
                   syncingLabel: 'Syncing',
-                  uploadLabel: 'Force upload',
-                  downloadLabel: 'Force download',
                   onSync: () {},
-                  onUpload: () {},
-                  onDownload: () {},
                 ),
               ),
             ),
@@ -70,10 +66,8 @@ void main() {
         ),
       ),
     );
-    expect(
-      tester.getTopLeft(find.text('Force download')).dy,
-      greaterThan(tester.getTopLeft(find.text('Force upload')).dy),
-    );
+    expect(find.text('Sync now'), findsOneWidget);
+    expect(find.byType(OutlinedButton), findsNothing);
     expect(tester.takeException(), isNull);
   });
   testWidgets(
@@ -119,7 +113,7 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
-  testWidgets('busy sync disables manual and force operations', (tester) async {
+  testWidgets('busy sync disables the manual action', (tester) async {
     var calls = 0;
     await tester.pumpWidget(
       MaterialApp(
@@ -128,17 +122,12 @@ void main() {
             syncing: true,
             syncLabel: 'Sync',
             syncingLabel: 'Syncing',
-            uploadLabel: 'Upload',
-            downloadLabel: 'Download',
             onSync: () => calls++,
-            onUpload: () => calls++,
-            onDownload: () => calls++,
           ),
         ),
       ),
     );
-    await tester.tap(find.text('Upload'));
-    await tester.tap(find.text('Download'));
+    await tester.tap(find.text('Syncing'));
     expect(calls, 0);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     expect(tester.takeException(), isNull);

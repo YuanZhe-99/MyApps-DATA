@@ -6,22 +6,22 @@
 
 | # | 不变量 |
 |---|---|
-| I1 | 远程 WebDAV 布局不变：相同的数据文件名、`images/` 子目录、`.lock` 文件名和 JSON 模式。**旧应用构建和新构建必须能在同一服务器上同步互通。** |
-| I2 | 本地格式不变：`webdav_config.json`、`.sync_base/*`（含 `upload_lock.json`）、`backups/backup_*.json`（写入 v2、可恢复 v1）、`backups/blobs/`、`storage_config.json` 键。 |
+| I1 | 保持应用指定的 WebDAV 目录。记录库与原有文件、图片和锁隔离。只有明确导入或处理未完成操作时才读取原有云端文件。 |
+| I2 | 本地格式不变：`webdav_config.json`、`.sync_base/*`（含 `upload_lock.json`）、`backups/backup_*.json`（仅用于还原）、`backups/blobs/`、`storage_config.json` 键。 |
 | I3 | 锁语义：60 秒 TTL、20 秒心跳、过期锁接管规则、锁写入不重试。重试：最多 2 次额外尝试、1 秒/2 秒退避、仅瞬态 + 5xx、绝不 4xx。 |
 | I4 | 冲突绝不静默自动解决（每个调用点的 `autoResolve: false`，手动与自动同步一致）。 |
 | I5 | 恢复在首次写入前禁用 `webdav_config.json` 中的自动同步；仅当 `wroteAnything == false` 时重新启用。 |
 | I6 | UTC 时间戳；美化打印 JSON（`withIndent('  ')`）；未知 JSON 字段在解析→合并→写入往返中存活。 |
-| I7 | 每个应用既有的公共服务 API（`WebDAVService`、`BackupService`、`ImportExportService`、`AutoSyncService`——静态类，含 `@visibleForTesting appDirProvider`）通过门面保留，使**所有既有应用测试无需修改全部通过**。 |
+| I7 | 保留服务门面和存储适配器。已废弃的备份格式偏好不再影响写入。为兼容保留的强制覆盖方法直接拒绝请求，不执行读写。 |
 | I8 | 面向用户的字符串（浮出到 UI 的警告、错误）逐字节相同，除非下方某项已接受统一另有说明。 |
 | I9 | 所有新/移动代码都带函数解释层文档注释块；每个应用的 AGENTS.md 在同一变更集中更新。 |
 | I10 | 真实 Gitea 地址绝不出现在任何已提交文件中。 |
 
 ## 独立的协议与归档版本
 
-文件引擎继续遵循 I1–I3。可选的记录引擎使用独立的 SQLite 目录和各应用自己的 `v2/` 子目录，
-不获取文件引擎的远端锁。显式导入可读取旧数据。`incrementalBackupEnabled` 为新本机恢复点
-选择 `backups/timeline-v3/`。原有备份包及其图片独立保留。新接口继续遵循冲突、授权与恢复保护规则。
+手动备份、每日备份与还原前的保护点共用一份本机时间线。首份备份是检查点，后续保存变更记录、显式删除及共享图片引用。已有独立备份包仍可用于还原。
+
+I1–I3 适用于文件引擎。已绑定资料库使用 SQLite 和应用原有的 `v2/` 子目录，可显式导入云端文件。授权、冲突处理及还原保护规则保持不变。
 
 ## 统一规则
 

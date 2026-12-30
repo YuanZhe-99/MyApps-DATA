@@ -1,6 +1,6 @@
 # lib/src/settings/webdav_settings.dart
 
-Pass `replica` to `webDavStatusOf` to read pending, publication and conflict state directly from SQLite. Set `allowForce` to false after activation. Use [the setup panel](replica_panel.md) for activation and review.
+Pass `replica` to `webDavStatusOf` to read pending, publication and conflict state directly from SQLite. Use [the setup panel](replica_panel.md) for activation and review.
 
 ## Declarations
 
@@ -8,7 +8,7 @@ Pass `replica` to `webDavStatusOf` to read pending, publication and conflict sta
 |---|---|
 | `MyAppsWebDavSettings` constructor/build | Four connection fields, obscured password, endpoint-change callback and optional endpoint content |
 | `MyAppsWebDavConnectionActions` constructor/build | Save and test actions with external busy state |
-| `MyAppsWebDavSyncActions` constructor/build | Manual sync and force actions with external busy state |
+| `MyAppsWebDavSyncActions` constructor/build | Single manual sync action with external busy state |
 | `MyAppsWebDavAutoSync` constructor/build | Automatic-sync preference |
 | `MyAppsWebDavDisconnect` constructor/build | Disconnect affordance |
 | `WebDavStatusSnapshot`, `webDavStatusOf` | Expose pending work, failures, uncertainty, conflict state, warning counts and timestamps without raw diagnostics |

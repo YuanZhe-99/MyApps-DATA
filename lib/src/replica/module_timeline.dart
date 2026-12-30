@@ -9,7 +9,7 @@ typedef ModulePoint = ({
   bool beforeRestore,
 });
 
-/// Incremental archives during the transition from legacy module files.
+/// Shared recovery points for file-backed and SQLite storage.
 /// This adapter never writes to a live module or to the legacy blob store.
 final class ModuleTimeline {
   /// Purpose: Bind an application-specific record codec to the v3 archive format.
@@ -124,7 +124,7 @@ final class ModuleTimeline {
     final root = Directory(_root(dir))..createSync(recursive: true);
     for (final path in [
       root.path,
-      for (final child in ['points', 'packs', 'blobs'])
+      for (final child in ['points', 'packs', 'blobs', 'archive.lock'])
         p.join(root.path, child),
     ]) {
       if (FileSystemEntity.isLinkSync(path)) {
@@ -239,7 +239,7 @@ final class ModuleTimeline {
             delta[e.key] = e.value;
           }
         }
-        if (delta.isEmpty) return last.file;
+        if (delta.isEmpty) return _expire(dir, now, retentionDays, last.file);
         if (prior.chain.length < 64) {
           parent = previous.revision;
           chain.addAll(prior.chain);
@@ -271,18 +271,7 @@ final class ModuleTimeline {
     final file = File(p.join(root, 'points', '$id.json'));
     _publish(file, manifest);
     _replay(root, appId, id);
-    if (retentionDays > 0 && !entries.any((e) => e.corrupt)) {
-      final cutoff = now.subtract(Duration(days: retentionDays));
-      final expired = entries.where((e) => e.date.isBefore(cutoff)).toList();
-      if (expired.isNotEmpty) {
-        try {
-          _remove(dir, expired.map((e) => e.file), automatic: true);
-        } catch (_) {
-          // Retention is best effort. The newly verified point is durable.
-        }
-      }
-    }
-    return file;
+    return _expire(dir, now, retentionDays, file);
   }
 
   /// Purpose: Rebuild and validate legacy module strings in memory before restore.
@@ -325,61 +314,235 @@ final class ModuleTimeline {
     return result;
   });
 
-  /// Purpose: Delete a single selected point while retaining all shared dependencies.
-  /// Inputs: Archive owner and manifest.
-  /// Returns: Completion.
-  /// Side effects: Removes the manifest and provably unreachable content.
-  /// Notes: Unknown files are never considered for deletion.
-  Future<void> delete(Directory dir, File file) =>
-      Isolate.run(() => _locked(dir, () => _remove(dir, [file])));
-
-  /// Purpose: Compute obsolete objects solely from the removed points and survivors.
-  /// Inputs: Owner and selected manifests.
-  /// Returns: None.
-  /// Side effects: Deletes owned manifests before reclaiming their unshared objects.
-  /// Notes: Any corrupt survivor prevents object collection.
-  void _remove(
+  /// Purpose: Apply retention once to the entire expired prefix.
+  /// Inputs: Archive owner, capture time, age limit, current point and optional ledger.
+  /// Returns: The current point under its final content hash.
+  /// Side effects: Compacts eligible chains while the caller holds the archive lock.
+  /// Notes: A failed cleanup must never hide a successful capture.
+  File _expire(
     Directory dir,
-    Iterable<File> selected, {
+    DateTime now,
+    int days,
+    File keep, {
+    _Ledger? ledger,
+  }) {
+    if (days <= 0) return keep;
+    final cutoff = now.subtract(Duration(days: days));
+    try {
+      final entries = _entries(dir);
+      if (entries.any((point) => point.corrupt)) return keep;
+      final expired = [
+        for (final point in entries)
+          if (point.date.isBefore(cutoff) && point.file.path != keep.path)
+            point.file,
+      ];
+      if (expired.isEmpty) return keep;
+      final moved = _remove(dir, expired, ledger: ledger, automatic: true);
+      return moved[keep.path] ?? keep;
+    } catch (_) {
+      return keep;
+    }
+  }
+
+  /// Purpose: Delete a selected point and fold its changes into each successor.
+  /// Inputs: Archive owner, manifest and optional active workspace.
+  /// Returns: Paths of any replacement manifests, keyed by previous path.
+  /// Side effects: Performs the work on the SQLite writer or an isolated file worker.
+  /// Notes: The same lock covers compaction and advancement of the SQLite cursor.
+  Future<Map<String, File>> delete(
+    Directory dir,
+    File file, {
+    ReplicaWorkspace? workspace,
+  }) async {
+    final db = await workspace?._current(dir);
+    return _deletePoint(dir, file, db);
+  }
+
+  /// Purpose: Keep host callbacks outside the worker closure.
+  /// Inputs: Archive owner, selected point and active writer if available.
+  /// Returns: Replacements for the current list of points.
+  /// Side effects: Locks the archive for one deletion.
+  /// Notes: A stale selection cannot delete a different recovery point.
+  Future<Map<String, File>> _deletePoint(
+    Directory dir,
+    File file,
+    Replica? db,
+  ) => db == null
+      ? Isolate.run(() => _locked(dir, () => _remove(dir, [file])))
+      : db._run(
+          (ledger) => _locked(dir, () => _remove(dir, [file], ledger: ledger)),
+        );
+
+  /// Purpose: Retain each logical snapshot using its nearest surviving ancestor.
+  /// Inputs: Archive owner, selected manifests and optional SQLite ledger.
+  /// Returns: Old paths mapped to the verified replacements.
+  /// Side effects: Publishes replacements before retiring manifests and unshared content.
+  /// Notes: Compare complete chain prefixes. Independent checkpoints can share a revision.
+  Map<String, File> _remove(
+    Directory dir,
+    List<File> selected, {
+    _Ledger? ledger,
     bool automatic = false,
   }) {
     final root = _root(dir);
+    for (final file in selected) {
+      if (!owns(dir, file) ||
+          FileSystemEntity.typeSync(file.path, followLinks: false) !=
+              FileSystemEntityType.file) {
+        throw ArgumentError('Foreign or missing point');
+      }
+    }
     final deleting = {for (final file in selected) file.absolute.path};
-    final obsolete = <String>{};
-    final retained = <String>{};
-    var safe = true;
+    final obsolete = <String>{}, retained = <String>{};
+    final survivors = <({RecoveryPoint info, List<String> chain})>[];
+    final verifiedImages = <String, int>{};
+    var collect = true;
     for (final entry in _entries(dir)) {
       final id = p.basenameWithoutExtension(entry.file.path);
+      final remove = deleting.contains(entry.file.path);
       try {
         final point = _manifest(root, appId, id);
-        final rows = _replay(root, appId, id).rows;
-        final used = deleting.contains(entry.file.absolute.path)
-            ? obsolete
-            : retained;
-        used.addAll(point.chain.map((hash) => p.join(root, 'packs', hash)));
+        if (!remove) {
+          survivors.add(point);
+          continue;
+        }
+        final rows = _replay(
+          root,
+          appId,
+          id,
+          verifiedImages: verifiedImages,
+        ).rows;
+        obsolete.addAll(point.chain.map((hash) => p.join(root, 'packs', hash)));
         for (final e in rows.entries) {
           if (e.key.module == _images) {
-            used.add(blob(dir, e.value['sha256'] as String).path);
+            obsolete.add(blob(dir, e.value['sha256'] as String).path);
           }
         }
       } catch (_) {
-        safe = false;
+        if (automatic || !remove) rethrow;
+        // A user can delete a broken manifest, but its references are unknown.
+        collect = false;
       }
     }
-    if (automatic && !safe) return;
-    for (final path in deleting) {
-      final file = File(path);
-      if (!owns(dir, file) || FileSystemEntity.isLinkSync(path)) {
-        throw ArgumentError('Foreign point');
+    final moved = <String, File>{};
+    final prefixes = <String, ({String id, List<String> chain})>{};
+    final created = <File>[];
+    final retired = <String, Uint8List>{};
+    survivors.sort((a, b) => a.chain.length.compareTo(b.chain.length));
+    try {
+      for (final point in survivors) {
+        final original = point.chain;
+        final key = original.join();
+        var length = original.length - 1;
+        while (length > 0 &&
+            !prefixes.containsKey(original.take(length).join())) {
+          length--;
+        }
+        final base = prefixes[original.take(length).join()];
+        final chain = [...?base?.chain];
+        final id = point.info.id;
+        final after = _replay(root, appId, id, verifiedImages: verifiedImages);
+        for (final e in after.rows.entries) {
+          if (e.key.module == _images) {
+            retained.add(blob(dir, e.value['sha256'] as String).path);
+          }
+        }
+        var changed = point.info.changedRecords;
+        if (length + 1 == original.length) {
+          chain.add(original.last);
+        } else {
+          // Only the first retained child of a gap needs a new segment.
+          final before = base == null
+              ? null
+              : _replay(root, appId, base.id, verifiedImages: verifiedImages);
+          final delta = <ReplicaKey, String?>{};
+          for (final k in {...?before?.rows.keys, ...after.rows.keys}) {
+            final value = _encode(k, after.rows[k]);
+            if (_encode(k, before?.rows[k]) != value) delta[k] = value;
+          }
+          final data = _pack(
+            appId,
+            'archive',
+            before?.revision,
+            after.revision,
+            delta,
+          );
+          final hash = sha256BytesHex(data);
+          final pack = File(p.join(root, 'packs', hash));
+          if (!pack.existsSync()) created.add(pack);
+          _publish(pack, data);
+          chain.add(hash);
+          changed = delta.length;
+        }
+        retained.addAll(chain.map((hash) => p.join(root, 'packs', hash)));
+        prefixes[key] = (id: id, chain: chain);
+        if (chain.join() == key) continue;
+        obsolete.addAll(original.map((hash) => p.join(root, 'packs', hash)));
+        final old = File(p.join(root, 'points', '$id.json'));
+        final doc = jsonDecode(utf8.decode(_verified(old, id))) as ReplicaValue;
+        doc['chain'] = chain;
+        doc['changed'] = changed;
+        final bytes = utf8.encode(
+          const JsonEncoder.withIndent('  ').convert(doc),
+        );
+        final next = sha256BytesHex(bytes);
+        final file = File(p.join(root, 'points', '$next.json'));
+        if (!file.existsSync()) created.add(file);
+        _publish(file, bytes);
+        final expected = after.rows;
+        final actual = _replay(
+          root,
+          appId,
+          next,
+          verifiedImages: verifiedImages,
+        ).rows;
+        if (actual.length != expected.length ||
+            expected.keys.any(
+              (k) => _encode(k, expected[k]) != _encode(k, actual[k]),
+            )) {
+          throw const FormatException('Changed recovery point');
+        }
+        moved[old.path] = file;
       }
-      file.deleteSync();
+      // Retire the selected point last. If the OS refuses a rename or delete,
+      // the old packs are still intact and only small manifests need restoring.
+      final live = moved.values.map((file) => file.path).toSet();
+      for (final path in {...moved.keys, ...deleting}.difference(live)) {
+        final file = File(path);
+        if (collect || moved.containsKey(path)) {
+          retired[path] = _verified(file, p.basenameWithoutExtension(path));
+        }
+        file.deleteSync();
+      }
+      if (ledger != null && moved.isNotEmpty) {
+        final cursor = 'archive:${sha256Hex(root)}';
+        final current = ledger.get(cursor);
+        final replacement = moved[p.join(root, 'points', '$current.json')];
+        if (replacement != null) {
+          ledger.set(cursor, p.basenameWithoutExtension(replacement.path));
+        }
+      }
+    } catch (_) {
+      for (final entry in retired.entries) {
+        _publish(File(entry.key), entry.value);
+      }
+      for (final file in created.reversed) {
+        if (file.existsSync()) file.deleteSync();
+      }
+      rethrow;
     }
-    if (!safe) return;
-    for (final path in obsolete.difference(retained)) {
-      if (FileSystemEntity.typeSync(path, followLinks: false) ==
-          FileSystemEntityType.file) {
-        File(path).deleteSync();
+    if (collect) {
+      for (final path in obsolete.difference(retained)) {
+        try {
+          if (FileSystemEntity.typeSync(path, followLinks: false) ==
+              FileSystemEntityType.file) {
+            File(path).deleteSync();
+          }
+        } on FileSystemException {
+          // A locked, unreachable object cannot invalidate a committed point.
+        }
       }
     }
+    return moved;
   }
 }
