@@ -424,9 +424,188 @@ void main() {
         );
         addTearDown(draft.dispose);
         await file(a).writeAsString(doc('changed'));
-        await expectLater(draft.activate(), throwsStateError);
+        await expectLater(
+          draft.activate(),
+          throwsA(
+            isA<ReplicaSetupException>()
+                .having(
+                  (e) => e.issue,
+                  'reason',
+                  ReplicaSetupIssue.localChanged,
+                )
+                .having((e) => e.module, 'module', 'notes'),
+          ),
+        );
         expect(await a.enabled(), isFalse);
         expect(dav.files.keys.where((s) => s.endsWith('ROOT.json')), isEmpty);
+      },
+    );
+    test(
+      'a busy coordinator keeps the reviewed candidate for another confirmation',
+      () async {
+        await file(a).writeAsString(doc('pending'));
+        await a.inspect(config, authorized: allowed);
+        final draft = await a.prepare(
+          config,
+          ReplicaSource.local,
+          authorized: allowed,
+        );
+        addTearDown(draft.dispose);
+        final coordinator = SyncOperationCoordinator.forDirectory(
+          file(a).parent,
+        );
+        final before = dav.log.length;
+        final slot = await coordinator.tryRunExclusive(SyncOperationKind.sync, (
+          _,
+        ) async {
+          await expectLater(
+            draft.activate(),
+            throwsA(
+              isA<ReplicaSetupException>().having(
+                (e) => e.issue,
+                'reason',
+                ReplicaSetupIssue.busy,
+              ),
+            ),
+          );
+        });
+        expect(slot.acquired, isTrue);
+        expect(dav.log.length, before);
+        final phases = <ReplicaSetupPhase>[];
+        await draft.activate(onPhase: phases.add);
+        expect(phases, ReplicaSetupPhase.values);
+        expect(await a.enabled(), isTrue);
+      },
+    );
+    test(
+      'stale local review can refresh without probing twice or publishing stale data',
+      () async {
+        await a.inspect(config, authorized: allowed);
+        final before = dav.log.where((s) => s.contains('probe-')).length;
+        final original = await a.prepare(
+          config,
+          ReplicaSource.local,
+          authorized: allowed,
+        );
+        addTearDown(original.dispose);
+        await file(a).writeAsString(doc('new'));
+        await expectLater(original.activate(), throwsStateError);
+        expect(dav.files, isEmpty);
+        await original.dispose();
+        final replacement = await a.prepare(
+          config,
+          ReplicaSource.local,
+          authorized: allowed,
+        );
+        addTearDown(replacement.dispose);
+        expect(dav.files, isEmpty);
+        await replacement.activate();
+        expect(jsonDecode((await a.read(file(a)))!), jsonDecode(doc('new')));
+        expect(dav.log.where((s) => s.contains('probe-')).length, before);
+      },
+    );
+    test(
+      'legacy work is reported before preview and rechecked before the first upload',
+      () async {
+        final dir = file(a).parent;
+        const store = SyncJournalStore();
+        final time = DateTime.utc(2026, 5, 1);
+        Future<ReplicaSetup> prepare() =>
+            a.prepare(config, ReplicaSource.local, authorized: allowed);
+        await store.writePendingConflicts(dir, [
+          PersistedPendingConflict(
+            moduleId: 'notes',
+            fileName: 'notes.json',
+            conflictIds: const ['private'],
+            localHash: 'a',
+            remoteHash: 'b',
+            detectedAt: time,
+          ),
+        ]);
+        await expectLater(
+          prepare(),
+          throwsA(
+            isA<ReplicaSetupException>().having(
+              (e) => e.issue,
+              'reason',
+              ReplicaSetupIssue.legacyConflict,
+            ),
+          ),
+        );
+        expect(await store.readPendingConflicts(dir), hasLength(1));
+        expect(dav.log, isEmpty);
+        await store.writePendingConflicts(dir, const []);
+        final preview = await prepare();
+        addTearDown(preview.dispose);
+        await store.writeJournal(
+          dir,
+          SyncJournalEntry(
+            transactionId: 'interrupted',
+            operationKind: SyncOperationKind.sync,
+            endpointId: 'test',
+            configGeneration: 0,
+            startedAt: time,
+            updatedAt: time,
+            modules: {
+              'notes.json': SyncModuleCheckpoint(
+                moduleId: 'notes',
+                fileName: 'notes.json',
+                phase: SyncModulePhase.uncertainWrite,
+              ),
+            },
+          ),
+        );
+        await expectLater(
+          preview.activate(),
+          throwsA(
+            isA<ReplicaSetupException>().having(
+              (e) => e.issue,
+              'reason',
+              ReplicaSetupIssue.legacyUncertain,
+            ),
+          ),
+        );
+        expect((await store.readJournal(dir))!.hasUncertainWrites, isTrue);
+        expect(dav.files, isEmpty);
+        expect(await a.enabled(), isFalse);
+      },
+    );
+    test(
+      'a lost root reply returns to discovery and joins the registered library',
+      () async {
+        await file(a).writeAsString(doc('mine', image: true));
+        await Directory('${file(a).parent.path}/images').create();
+        await File(
+          '${file(a).parent.path}/images/pic.png',
+        ).writeAsBytes([1, 3, 5]);
+        await a.inspect(config, authorized: allowed);
+        final preview = await a.prepare(
+          config,
+          ReplicaSource.local,
+          authorized: allowed,
+        );
+        addTearDown(preview.dispose);
+        dav.loseRootReceipt = true;
+        await expectLater(preview.activate(), throwsA(isA<TimeoutException>()));
+        expect(preview.phase, ReplicaSetupPhase.publishing);
+        await preview.dispose();
+        expect(await a.enabled(), isFalse);
+        final root = dav.files.keys.singleWhere((k) => k.endsWith('ROOT.json'));
+        final registered = dav.files[root];
+        await start(a);
+        expect(dav.files[root], registered);
+        expect(
+          dav.log.where((s) => s.startsWith('PUT ') && s.endsWith('ROOT.json')),
+          hasLength(1),
+        );
+        expect(
+          jsonDecode((await a.read(file(a)))!),
+          jsonDecode(doc('mine', image: true)),
+        );
+        expect(
+          await File('${(await a.assets()).path}/images/pic.png').readAsBytes(),
+          [1, 3, 5],
+        );
       },
     );
     test(

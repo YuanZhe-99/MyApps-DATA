@@ -55,6 +55,25 @@ typedef ReplicaErrorLabels = ({
   String network,
 });
 
+/// Recovery actions and phase descriptions supplied by the host application.
+typedef ReplicaSetupLabels = ({
+  String source,
+  String verify,
+  String publish,
+  String install,
+  String refresh,
+  String recheck,
+  String busy,
+  String legacyConflict,
+  String legacyUncertain,
+  String localChanged,
+  String remoteChanged,
+  String legacyBusy,
+  String legacyEmpty,
+  String reconcile,
+  String localReview,
+});
+
 /// The first action is always local. Server checks follow explicit consent.
 class MyAppsReplicaPanel extends StatelessWidget {
   /// Purpose: Bind setup, review and restore approval to the current workspace.
@@ -65,6 +84,8 @@ class MyAppsReplicaPanel extends StatelessWidget {
     required this.workspace,
     required this.labels,
     this.errorLabels,
+    this.setupLabels,
+    this.pauseForPreview,
     required this.configured,
     required this.config,
     required this.ensure,
@@ -75,6 +96,8 @@ class MyAppsReplicaPanel extends StatelessWidget {
   final ReplicaWorkspace workspace;
   final ReplicaLabels labels;
   final ReplicaErrorLabels? errorLabels;
+  final ReplicaSetupLabels? setupLabels;
+  final Future<VoidCallback> Function()? pauseForPreview;
   final bool configured, busy;
   final WebDAVConfig Function() config;
   final Future<bool> Function(BuildContext, WebDAVConfig) ensure;
@@ -192,15 +215,22 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
   ReplicaWorkspace get workspace => widget.panel.workspace;
   late final ReplicaStatus? initial = workspace.state.value;
   bool checking = false, choose = false;
+  bool rediscover = false;
+  ReplicaSource? refreshSource;
+  final scroll = ScrollController();
   String? error;
   late String step;
   ReplicaSetup? draft;
+  VoidCallback? resumeUpdates;
   ReplicaReview? review;
   final selections = <ReplicaKey, bool>{};
   List<MapEntry<ReplicaKey, ReplicaConflict>> entries = const [];
 
   @override
   void dispose() {
+    scroll.dispose();
+    resumeUpdates?.call();
+    resumeUpdates = null;
     draft?.dispose();
     super.dispose();
   }
@@ -210,8 +240,15 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
   /// Side effects: None. Notes: Never interpolate exception text or request paths.
   String _failure(Object cause) {
     final hints = widget.panel.errorLabels;
+    final setup = widget.panel.setupLabels;
     final details = [step];
-    if (cause is ReplicaHttpException) {
+    if (cause is ReplicaSetupException) {
+      final module = cause.module;
+      if (module != null &&
+          (module == '@images' || workspace.codec.layout.containsKey(module))) {
+        details.add(labels.module(module));
+      }
+    } else if (cause is ReplicaHttpException) {
       final method = cause.method;
       if (method != null &&
           const {'GET', 'MKCOL', 'PUT', 'DELETE'}.contains(method)) {
@@ -222,6 +259,19 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
       details.add('TLS');
     }
     final advice = switch (cause) {
+      ReplicaSetupException(:final issue) => switch (issue) {
+        ReplicaSetupIssue.busy => setup?.busy ?? labels.changed,
+        ReplicaSetupIssue.legacyConflict =>
+          setup?.legacyConflict ?? labels.changed,
+        ReplicaSetupIssue.legacyUncertain =>
+          setup?.legacyUncertain ?? labels.changed,
+        ReplicaSetupIssue.localChanged => setup?.localChanged ?? labels.changed,
+        ReplicaSetupIssue.remoteChanged =>
+          setup?.remoteChanged ?? labels.changed,
+        ReplicaSetupIssue.legacyBusy => setup?.legacyBusy ?? labels.changed,
+        ReplicaSetupIssue.legacyEmpty => setup?.legacyEmpty ?? labels.invalid,
+        ReplicaSetupIssue.connectionChanged => labels.reconnect,
+      },
       UnsupportedError() => labels.unsupported,
       ReplicaHttpException(:final status) => switch (status) {
         401 || 403 => labels.denied,
@@ -246,28 +296,51 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
       StateError() => labels.changed,
       _ => labels.failure,
     };
-    return '${details.join(' · ')}\n$advice';
+    return [
+      details.join(' · '),
+      advice,
+      if (rediscover && setup != null) setup.reconcile,
+    ].join('\n');
   }
 
   /// Purpose: Guard repeated taps and report safe actionable errors.
   /// Inputs: Localized step and requested operation. Returns: Completion. Side effects: Updates progress.
-  /// Notes: Neither HTTP bodies nor endpoint credentials enter diagnostics.
+  /// Notes: Retain safe choices. After publication, always rediscover the winning library.
   Future<void> _run(String label, Future<void> Function() action) async {
     if (checking) return;
+    if (scroll.hasClients) scroll.jumpTo(0);
     setState(() {
       step = label;
       checking = true;
       error = null;
+      rediscover = false;
     });
     try {
       await action();
     } catch (e) {
       if (!mounted) return;
+      final failed = draft;
+      final issue = e is ReplicaSetupException ? e.issue : null;
+      final published =
+          failed != null && failed.phase != ReplicaSetupPhase.verifying;
+      rediscover = published || issue == ReplicaSetupIssue.remoteChanged;
       error = _failure(e);
-      await draft?.dispose();
+      if (issue == ReplicaSetupIssue.busy && failed != null) return;
+      resumeUpdates?.call();
+      resumeUpdates = null;
+      if (failed != null &&
+          !rediscover &&
+          failed.source != ReplicaSource.registered) {
+        refreshSource = failed.source;
+      }
+      if (rediscover || failed?.source == ReplicaSource.registered) {
+        refreshSource = null;
+        choose = false;
+      }
+      await failed?.dispose();
       draft = null;
       review = null;
-      choose = false;
+      entries = const [];
       selections.clear();
     } finally {
       if (mounted) setState(() => checking = false);
@@ -278,6 +351,7 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
   /// Inputs: Selected form values. Returns: Completion. Side effects: Reads registration.
   /// Notes: A registered application always joins its existing dataset.
   Future<void> _check() async {
+    refreshSource = null;
     final config = widget.endpoint;
     if (!config.isConfigured) {
       error = labels.configure;
@@ -297,7 +371,29 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
     }
   }
 
+  /// Purpose: Rebuild a discarded preview without replaying an activation.
+  /// Inputs: None. Returns: Completion. Side effects: Reads the selected source.
+  /// Notes: The newly reviewed data always needs a separate confirmation.
+  Future<void> _refresh() => _prepare(refreshSource!);
+
+  /// Purpose: Stage only the explicitly selected source.
+  /// Inputs: Source and optional registered dataset ID. Returns: Completion.
+  /// Side effects: Drains optional background updates and validates data.
+  /// Notes: Keep the picker on failure. Always release the host if the route closes.
   Future<void> _prepare(ReplicaSource source, [String? id]) async {
+    if (source != ReplicaSource.registered) {
+      choose = true;
+      if (source != refreshSource) refreshSource = null;
+    }
+    final pause = widget.panel.pauseForPreview;
+    if (pause != null && resumeUpdates == null) {
+      final release = await pause();
+      if (!mounted) {
+        release();
+        return;
+      }
+      resumeUpdates = release;
+    }
     final result = await workspace.prepare(
       widget.endpoint,
       source,
@@ -308,6 +404,7 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
       await result.dispose();
       return;
     }
+    refreshSource = null;
     draft = result;
     _show(result.review);
   }
@@ -327,7 +424,20 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
     } else if (initial != null) {
       await workspace.resolveReview(review!, selected);
     } else {
-      await draft!.activate(keepLocal: selected);
+      await draft!.activate(
+        keepLocal: selected,
+        onPhase: (phase) {
+          final setup = widget.panel.setupLabels;
+          if (setup == null || !mounted) return;
+          setState(
+            () => step = switch (phase) {
+              ReplicaSetupPhase.verifying => setup.verify,
+              ReplicaSetupPhase.publishing => setup.publish,
+              ReplicaSetupPhase.installing => setup.install,
+            },
+          );
+        },
+      );
       await draft!.dispose();
     }
     if (mounted) Navigator.of(context).pop(true);
@@ -416,6 +526,13 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
             ],
           );
     final reviewing = review != null;
+    final setup = widget.panel.setupLabels;
+    final refreshing = refreshSource != null;
+    final stage = reviewing || refreshing
+        ? 3
+        : choose
+        ? 2
+        : 1;
     final paused = initial?.paused == true;
     final heading = paused
         ? labels.paused
@@ -425,6 +542,10 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
         ? draft!.source == ReplicaSource.registered
               ? labels.join
               : labels.initialize
+        : refreshing
+        ? refreshSource == ReplicaSource.local
+              ? labels.localSource
+              : labels.legacySource
         : choose
         ? labels.choose
         : labels.disclosure;
@@ -436,6 +557,10 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
         ? initial == null
               ? labels.activate
               : labels.apply
+        : refreshing
+        ? setup?.refresh ?? labels.review
+        : rediscover
+        ? setup?.recheck ?? labels.check
         : initial == null
         ? labels.check
         : labels.review;
@@ -458,8 +583,31 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
               child: Column(
                 children: [
                   if (checking) const LinearProgressIndicator(),
+                  if (initial == null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                      child: Row(
+                        children: [
+                          Text('$stage / 3', style: theme.textTheme.labelLarge),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              checking
+                                  ? step
+                                  : (stage == 1
+                                        ? labels.check
+                                        : stage == 2
+                                        ? setup?.source ?? labels.start
+                                        : labels.review),
+                              style: theme.textTheme.titleSmall,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   Expanded(
                     child: ListView.builder(
+                      controller: scroll,
                       padding: const EdgeInsets.all(16),
                       itemCount: 1 + (reviewing ? entries.length : 0),
                       itemBuilder: (context, index) {
@@ -467,6 +615,25 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
+                            if (error != null)
+                              Semantics(
+                                container: true,
+                                liveRegion: true,
+                                child: Card.filled(
+                                  margin: const EdgeInsets.only(bottom: 16),
+                                  color: theme.colorScheme.errorContainer,
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(14),
+                                    child: Text(
+                                      error!,
+                                      style: TextStyle(
+                                        color:
+                                            theme.colorScheme.onErrorContainer,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
                             Icon(
                               paused
                                   ? Icons.pause_circle_outline
@@ -493,16 +660,6 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
                                 liveRegion: true,
                                 child: Text(labels.working),
                               ),
-                            if (error != null)
-                              Semantics(
-                                liveRegion: true,
-                                child: Text(
-                                  error!,
-                                  style: TextStyle(
-                                    color: theme.colorScheme.error,
-                                  ),
-                                ),
-                              ),
                             if (reviewing) ...[
                               if (draft != null)
                                 Wrap(
@@ -523,8 +680,26 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
                                   '${labels.review} · ${entries.length}',
                                   style: theme.textTheme.titleSmall,
                                 ),
-                              if (initial == null) Text(labels.reviewHint),
+                              if (initial == null)
+                                Text(
+                                  draft?.source == ReplicaSource.local &&
+                                          setup != null
+                                      ? setup.localReview
+                                      : labels.reviewHint,
+                                ),
                               const SizedBox(height: 12),
+                            ] else if (refreshing) ...[
+                              const SizedBox(height: 12),
+                              TextButton(
+                                key: const ValueKey('replica-change-source'),
+                                onPressed: checking
+                                    ? null
+                                    : () => setState(() {
+                                        refreshSource = null;
+                                        error = null;
+                                      }),
+                                child: Text(setup?.source ?? labels.start),
+                              ),
                             ] else if (choose) ...[
                               const SizedBox(height: 16),
                               FilledButton.icon(
@@ -557,7 +732,7 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
                       },
                     ),
                   ),
-                  if (!choose || reviewing)
+                  if (!choose || reviewing || refreshing)
                     Padding(
                       padding: const EdgeInsets.all(16),
                       child: SizedBox(
@@ -570,6 +745,8 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
                                   nextLabel,
                                   paused || reviewing
                                       ? _apply
+                                      : refreshing
+                                      ? _refresh
                                       : initial == null
                                       ? _check
                                       : () async =>

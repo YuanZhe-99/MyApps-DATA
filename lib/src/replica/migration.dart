@@ -6,7 +6,7 @@ typedef ReplicaLayout = Map<String, Map<String, List<String>>>;
 /// An explicit, read-only bridge from registered data modules into a fresh local replica.
 final class ReplicaMigration {
   /// Purpose: Associate application validators and record identity rules.
-  /// Inputs: Ordered modules, per-module collections and optional stricter import validators.
+  /// Inputs: Ordered modules, collection layouts, repeatable list keys and optional validators.
   /// Returns: A lossless import and export codec.
   /// Side effects: Checks that every module has an explicit layout.
   /// Notes: An empty layout is appropriate for a singleton settings document.
@@ -14,6 +14,7 @@ final class ReplicaMigration {
     this.registry,
     this.layout, {
     this.validateImport = const {},
+    this.inlineOnDuplicate = const {},
     this.concurrentMerges = const {},
     this.afterMerge = const {},
   }) {
@@ -27,6 +28,11 @@ final class ReplicaMigration {
         })) {
       throw ArgumentError('Incomplete module layout');
     }
+    for (final (module, field) in inlineOnDuplicate) {
+      if (layout[module]?[field]?.isNotEmpty != true) {
+        throw ArgumentError('Expected a declared keyed list');
+      }
+    }
     for (final module in registry.modules) {
       _checkName(module.fileName);
     }
@@ -35,6 +41,10 @@ final class ReplicaMigration {
   final ModuleRegistry registry;
   final ReplicaLayout layout;
   final Map<String, ModuleValidator> validateImport;
+
+  /// Grouping keys that can legitimately repeat. A collision keeps this one
+  /// list in the original document fields, including order and all extensions.
+  final Set<(String, String)> inlineOnDuplicate;
 
   /// Pure domain-specific merges that can run inside the writer isolate.
   final Set<String> concurrentMerges;
@@ -47,7 +57,7 @@ final class ReplicaMigration {
   /// Inputs: Registered module ID and complete legacy JSON.
   /// Returns: Records plus a small header preserving extensions and list order.
   /// Side effects: Calls the application validator.
-  /// Notes: Composite keys use JSON tuples to avoid separator collisions.
+  /// Notes: Keep existing tuple IDs for unique lists. Only declared lists may repeat keys.
   ReplicaChanges split(String module, String source) {
     final descriptor = registry.byModuleId[module]!;
     validateImport[module]?.call(source);
@@ -70,15 +80,28 @@ final class ReplicaMigration {
           records[(module: module, id: id)] = e.value as ReplicaValue;
         }
       } else {
+        var inline = false;
         for (final item in (collection as List).cast<ReplicaValue>()) {
           final tuple = [for (final column in field.value) item[column]];
           if (tuple.any((value) => value is! String || value.trim().isEmpty)) {
             throw const FormatException('Missing record key');
           }
+          if (inline) continue;
           final id = jsonEncode([name, ...tuple]);
           final key = (module: module, id: id);
           if (records.containsKey(key)) {
-            throw const FormatException('Duplicate record key');
+            if (!inlineOnDuplicate.contains((module, name))) {
+              throw const FormatException('Duplicate record key');
+            }
+            // Preserve the original array as one value. Neither the position
+            // nor any other mutable attribute becomes a synthetic identity.
+            for (final prior in ids) {
+              records.remove((module: module, id: prior));
+            }
+            order.remove(name);
+            remaining[name] = collection;
+            inline = true;
+            continue;
           }
           ids.add(id);
           records[key] = item;
@@ -237,7 +260,7 @@ final class ReplicaMigration {
   /// Inputs: Empty candidate, selected endpoint, current device privacy gate and optional transport.
   /// Returns: A complete imported revision or a failure without publishing.
   /// Side effects: GET requests for registered files, referenced images and the old lock only.
-  /// Notes: Never creates a directory or acquires a legacy lock. Retry with a quiescent source.
+  /// Notes: Never creates a directory or acquires a legacy lock. Distinguish an empty folder from a lock.
   Future<int> fromLegacyCloud(
     Replica target,
     WebDAVConfig config, {
@@ -261,15 +284,20 @@ final class ReplicaMigration {
 
       Future<void> checkLock() async {
         if (await read(WebDavClient.lockFileName) != null) {
-          throw StateError('Legacy source not quiescent');
+          throw ReplicaSetupException(ReplicaSetupIssue.legacyBusy);
         }
       }
 
+      var present = false;
       return await importInto(
         target,
         readModule: (name) async {
           if (name == registry.modules.first.fileName) await checkLock();
           final bytes = await read(name);
+          present |= bytes != null;
+          if (!present && name == registry.modules.last.fileName) {
+            throw ReplicaSetupException(ReplicaSetupIssue.legacyEmpty);
+          }
           return bytes == null ? null : utf8.decode(bytes);
         },
         readImage: (name) async =>

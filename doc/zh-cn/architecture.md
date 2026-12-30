@@ -29,6 +29,8 @@ lib/shared/services/import_export_service.dart
 
 `ReplicaWorkspace` 负责用户主动选择的切换流程。在 `.replica-v2/` 中创建并校验候选库，关闭写入连接后，把选中的目录重命名为 `active` 完成切换。注册模块改用 SQLite 读写，原文件保留供旧版读取。图片经 `assets()` 访问，个人资料经 `profileDirectory` 读取，业务数据通过 `read`、`write` 和 `transaction` 读写。备份、ZIP、WebDAV 配置及调度器适配层共用此工作区。不得用文件复制器移动正在运行的 WAL 数据库。
 
+`ReplicaSetupLabels` 提供逐步恢复操作。向导在暂存前和确认时检查旧版未决操作。对于分组值可重复的列表，宿主可通过 `ReplicaMigration.inlineOnDuplicate` 在现有头记录格式中保留顺序。
+
 向导在请求前展示目标路径，随后通过两组并发写入验证排他创建和条件替换。若两个写入都返回 HTTP 423，仅允许对临时探测文件单独重试一次。每个阶段都要求恰好一次写入成功，独立验证 HTTP 412 并核对读回内容。检查失败时停止启用。宿主可通过 `ReplicaErrorLabels` 在步骤和 HTTP 状态旁显示本地化处理建议。探针无法证明服务器断电时仍能保证数据持久化。服务器可读取存储的内容，建议使用 HTTPS。应用不会静默切回文件协议或自动清理旧对象。压缩包及解压后内容均限制为 64 MiB。
 
 ## 行为契约

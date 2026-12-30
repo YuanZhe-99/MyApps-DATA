@@ -1,5 +1,7 @@
 # lib/src/replica/sync.dart
 
+`sync(createOnly: true)` 在其他设备已登记资料库时报告 `ReplicaSetupIssue.remoteChanged`。向导重新检查登记并进入加入流程，保留先登记的根文件。
+
 `discover` 只读取登记信息。`createOnly` 在其他设备抢先登记时中止，`expectedDataset` 检查资料库身份，`pullOnly` 暂存远端快照且不发送本机差异。受管接收流程先校验新远端基线，再更新记录。
 
 `_round` 上传对象后调用 `beforeReplace`，避免 Nextcloud 在同一秒内替换 `CURRENT.json` 时重复使用 ETag。等待期间保留原验证器，其他设备抢先写入时仍须重新核对，重复的验证器不能确认写入成功。

@@ -12,7 +12,7 @@ WebDAV privacy notice: [webdav_privacy_notice.dart](src/settings/webdav_privacy_
 Trusted-host warning: [trusted_host_warning.dart](src/settings/trusted_host_warning.md)
 (three classes, constructors, a build method and a dialog helper; eight declarations).
 
-The `lib/` inventory covers **708** declarations (708 Tier A and 0 Tier B).
+The `lib/` inventory covers **717** declarations (717 Tier A and 0 Tier B).
 
 This index covers every declaration under `lib/src/`. Every
 new source file must gain a row here and its own page under `functions/`, mirroring the source
@@ -26,8 +26,8 @@ path with `lib/` dropped and `.dart` replaced by `.md`.
 | `lib/src/settings/backup_timeline.dart` | [src/settings/backup_timeline.md](src/settings/backup_timeline.md) | 6 | 6 |
 | `lib/src/replica/workspace.dart` | [src/replica/workspace.md](src/replica/workspace.md) | 29 | 29 |
 | `lib/src/replica/documents.dart` | [src/replica/documents.md](src/replica/documents.md) | 19 | 19 |
-| `lib/src/replica/setup.dart` | [src/replica/setup.md](src/replica/setup.md) | 15 | 15 |
-| `lib/src/settings/replica_panel.dart` | [src/settings/replica_panel.md](src/settings/replica_panel.md) | 21 | 21 |
+| `lib/src/replica/setup.dart` | [src/replica/setup.md](src/replica/setup.md) | 22 | 22 |
+| `lib/src/settings/replica_panel.dart` | [src/settings/replica_panel.md](src/settings/replica_panel.md) | 23 | 23 |
 | `lib/src/replica/replica.dart` | [src/replica/replica.md](src/replica/replica.md) | 27 | 27 |
 | `lib/src/replica/ledger.dart` | [src/replica/ledger.md](src/replica/ledger.md) | 20 | 20 |
 | `lib/src/replica/migration.dart` | [src/replica/migration.md](src/replica/migration.md) | 9 | 9 |

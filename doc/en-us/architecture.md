@@ -46,6 +46,9 @@ creation and conditional replacement with two competing writes. If both writers 
 only the disposable probe can retry a writer alone. Each phase still requires one winner, an
 independent HTTP 412 and verified readback. A failing probe stops setup. Hosts may provide
 `ReplicaErrorLabels` for localized troubleshooting alongside the step and HTTP status.
+`ReplicaSetupLabels` adds stage-specific recovery actions. Setup checks unresolved legacy work
+before staging and during confirmation. The host can opt a list with non-unique grouping keys
+into `ReplicaMigration.inlineOnDuplicate` to retain its order in the existing header format.
 The probe cannot certify server durability through a power loss. The server can read stored
 objects. Use HTTPS. There is no silent rollback to the file protocol or automatic removal of
 old objects. The compressed and expanded pack limits are each 64 MiB.

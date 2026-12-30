@@ -1,5 +1,7 @@
 # lib/src/replica/sync.dart
 
+`sync(createOnly: true)` reports `ReplicaSetupIssue.remoteChanged` if another device has registered the library. The wizard checks registration again and opens the joining flow without replacing the winning root.
+
 `discover` reads only the registration. `createOnly` rejects a competing winner, `expectedDataset` detects a changed identity and `pullOnly` stages a remote snapshot without sending local differences. Managed acceptance validates the new remote baseline before updating any row.
 
 `_round` calls `beforeReplace` after object uploads to avoid a same-second Nextcloud ETag collision on `CURRENT.json`. The observed validator is retained during the wait. A competing change still requires reconciliation, and a repeated validator cannot acknowledge a write.

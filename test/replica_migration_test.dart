@@ -105,6 +105,51 @@ void main() {
   );
 
   test(
+    'only declared lists can preserve repeated grouping keys in the header',
+    () {
+      final codec = ReplicaMigration(
+        migration.registry,
+        migration.layout,
+        inlineOnDuplicate: const {('data', 'list')},
+      );
+      final unique = jsonEncode(original);
+      expect(codec.split('data', unique), migration.split('data', unique));
+      final repeated = {
+        ...original,
+        'list': [
+          ...original['list'] as List,
+          {'a': 'a:b', 'b': 'c', 'value': 3},
+          {'a': 'a:b', 'b': 'c', 'value': 3},
+        ],
+      };
+      final rows = codec.split('data', jsonEncode(repeated));
+      expect(rows, hasLength(2));
+      expect(jsonDecode(codec.document('data', rows)!), repeated);
+      expect(jsonDecode(migration.document('data', rows)!), repeated);
+      expect(
+        () => codec.split(
+          'data',
+          jsonEncode({
+            'list': [
+              ...repeated['list'] as List,
+              {'a': 'bad'},
+            ],
+          }),
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => ReplicaMigration(
+          migration.registry,
+          migration.layout,
+          inlineOnDuplicate: const {('data', 'dict')},
+        ),
+        throwsArgumentError,
+      );
+    },
+  );
+
+  test(
     'legacy cloud import requires consent and only reads old allowlisted paths',
     () async {
       const config = WebDAVConfig(

@@ -238,33 +238,90 @@ class JsonPreservation {
   /// Inputs: [next], [source], [listSchema].
   /// Returns: A new list with per-item unknowns preserved.
   /// Side effects: None.
-  /// Notes: Internal helper used within this file only. Items without a
-  /// matching source item are returned as-is (already part of the fresh tree).
+  /// Notes: Consume each source item once. Prefer an unchanged match when
+  /// several entries share a grouping value, then preserve occurrence order.
   static List<dynamic> _preserveListItems({
     required List<dynamic> next,
     required List<dynamic> source,
     required JsonListPreservation listSchema,
   }) {
     final sourceByKey = <Object, Map<String, dynamic>>{};
+    final repeated = <Object, List<Map<String, dynamic>>>{};
     for (final item in source) {
       if (item is! Map) continue;
       final itemMap = _stringKeyMap(item);
       final key = itemMap[listSchema.keyField];
-      if (key != null) sourceByKey[key] = itemMap;
+      if (key == null) continue;
+      final first = sourceByKey[key];
+      if (first == null) {
+        sourceByKey[key] = itemMap;
+      } else {
+        (repeated[key] ??= [first]).add(itemMap);
+      }
     }
 
-    return next.map((item) {
-      if (item is! Map) return _copyJsonValue(item);
-      final itemMap = _stringKeyMap(item);
-      final key = itemMap[listSchema.keyField];
-      final sourceItem = sourceByKey[key];
-      if (sourceItem == null) return itemMap;
-      return _preserveOne(
-        next: itemMap,
-        source: sourceItem,
+    final result = List<dynamic>.of(next);
+    final firstIndex = <Object, int>{};
+    final targets = <Object, List<int>>{};
+    for (var i = 0; i < result.length; i++) {
+      final item = result[i];
+      if (item is! Map) continue;
+      final key = item[listSchema.keyField];
+      if (key == null || !sourceByKey.containsKey(key)) continue;
+      final first = firstIndex[key];
+      if (first != null) {
+        (targets[key] ??= [first]).add(i);
+      } else {
+        firstIndex[key] = i;
+        if (repeated.containsKey(key)) targets[key] = [i];
+      }
+    }
+    for (final entry in firstIndex.entries) {
+      if (targets.containsKey(entry.key)) continue;
+      result[entry.value] = _preserveOne(
+        next: _stringKeyMap(result[entry.value] as Map),
+        source: sourceByKey[entry.key]!,
         schema: listSchema.itemSchema,
       );
-    }).toList();
+    }
+    for (final entry in targets.entries) {
+      final items = repeated[entry.key] ?? [sourceByKey[entry.key]!];
+      final indices = entry.value;
+      final matches = <int, int>{};
+
+      /// Purpose: Reserve unchanged matches before assigning edited siblings.
+      /// Inputs: One occurrence. Returns: Comparable modeled fields.
+      /// Side effects: None. Notes: Computed only for ambiguous keys.
+      String signature(Map value) => canonicalJsonEncode({
+        for (final k in listSchema.itemSchema.knownKeys)
+          if (value.containsKey(k)) k: value[k],
+      });
+      final exact = <String, List<int>>{};
+      for (var i = items.length - 1; i >= 0; i--) {
+        (exact[signature(items[i])] ??= []).add(i);
+      }
+      for (final index in indices) {
+        final candidates = exact[signature(result[index] as Map)];
+        if (candidates != null && candidates.isNotEmpty) {
+          matches[index] = candidates.removeLast();
+        }
+      }
+      final reserved = matches.values.toSet();
+      var cursor = 0;
+      for (final index in indices) {
+        while (reserved.contains(cursor)) {
+          cursor++;
+        }
+        final sourceIndex = matches[index] ?? cursor++;
+        if (sourceIndex >= items.length) continue;
+        result[index] = _preserveOne(
+          next: _stringKeyMap(result[index] as Map),
+          source: items[sourceIndex],
+          schema: listSchema.itemSchema,
+        );
+      }
+    }
+    return result;
   }
 
   /// Purpose: Deep-copy a JSON map.

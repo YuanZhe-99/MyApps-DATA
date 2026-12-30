@@ -519,10 +519,12 @@ final class ReplicaSync {
         id = await _register(dav, batch);
         if (createOnly &&
             id != (batch.header['head'] as ReplicaValue)['dataset']) {
-          throw StateError('Another device registered first');
+          throw ReplicaSetupException(ReplicaSetupIssue.remoteChanged);
         }
       } else {
-        if (createOnly) throw StateError('Another device registered first');
+        if (createOnly) {
+          throw ReplicaSetupException(ReplicaSetupIssue.remoteChanged);
+        }
         id = _identity(_decode(utf8.decode(root.bytes))!, replica.appId);
         if (expectedDataset != null && expectedDataset != id) {
           throw StateError('Remote registration changed');

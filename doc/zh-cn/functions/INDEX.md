@@ -12,7 +12,7 @@ WebDAV 隐私提醒：[webdav_privacy_notice.dart](src/settings/webdav_privacy_n
 受信任主机警告：[trusted_host_warning.dart](src/settings/trusted_host_warning.md)
 （三个类、构造器、一个 build 方法和一个对话框辅助函数，共八个声明）。
 
-`lib/` 中已记录的声明总数为 **708**（Tier A 为 708，Tier B 为 0）。
+`lib/` 中已记录的声明总数为 **717**（Tier A 为 717，Tier B 为 0）。
 
 本索引覆盖 `lib/src/` 下的每个声明。每个新源文件都必须在此获得一行，并在 `functions/` 下获得自己的页面，路径与源路径镜像——去掉 `lib/`、把 `.dart` 换成 `.md`。
 
@@ -24,8 +24,8 @@ WebDAV 隐私提醒：[webdav_privacy_notice.dart](src/settings/webdav_privacy_n
 | `lib/src/settings/backup_timeline.dart` | [src/settings/backup_timeline.md](src/settings/backup_timeline.md) | 6 | 6 |
 | `lib/src/replica/workspace.dart` | [src/replica/workspace.md](src/replica/workspace.md) | 29 | 29 |
 | `lib/src/replica/documents.dart` | [src/replica/documents.md](src/replica/documents.md) | 19 | 19 |
-| `lib/src/replica/setup.dart` | [src/replica/setup.md](src/replica/setup.md) | 15 | 15 |
-| `lib/src/settings/replica_panel.dart` | [src/settings/replica_panel.md](src/settings/replica_panel.md) | 21 | 21 |
+| `lib/src/replica/setup.dart` | [src/replica/setup.md](src/replica/setup.md) | 22 | 22 |
+| `lib/src/settings/replica_panel.dart` | [src/settings/replica_panel.md](src/settings/replica_panel.md) | 23 | 23 |
 | `lib/src/replica/replica.dart` | [src/replica/replica.md](src/replica/replica.md) | 27 | 27 |
 | `lib/src/replica/ledger.dart` | [src/replica/ledger.md](src/replica/ledger.md) | 20 | 20 |
 | `lib/src/replica/migration.dart` | [src/replica/migration.md](src/replica/migration.md) | 9 | 9 |

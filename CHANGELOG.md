@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.2 - 2026-12-30
+
+- Preserve complete ordered lists when a declared grouping key repeats. Keep strict checks for unique record IDs and match extension fields to the correct occurrence.
+- Check outstanding legacy work before preview and again at confirmation. Verify the reviewed documents and images without running application validators in a background isolate.
+- Allow hosts to pause background updates while reviewing data. Keep choices during contention, refresh stale previews without repeating a recent server probe and rediscover the library after an interrupted publication.
+
 ## 1.4.1 - 2026-12-30
 
 - Handle temporary Nextcloud file locks during WebDAV v2 setup and joining. Verify exclusive creation, stale write rejection, strong ETags and file contents before publishing.

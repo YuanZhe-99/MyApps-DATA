@@ -2,6 +2,44 @@ part of 'replica.dart';
 
 enum ReplicaSource { local, legacyCloud, registered }
 
+/// A safe, localized explanation for an interrupted setup operation.
+enum ReplicaSetupIssue {
+  busy,
+  legacyConflict,
+  legacyUncertain,
+  localChanged,
+  remoteChanged,
+  connectionChanged,
+  legacyBusy,
+  legacyEmpty,
+}
+
+/// The point at which a new candidate can have external side effects.
+enum ReplicaSetupPhase { verifying, publishing, installing }
+
+/// No record keys, file paths, credentials or response text cross this boundary.
+final class ReplicaSetupException extends StateError {
+  /// Purpose: Report a recoverable activation condition.
+  /// Inputs: Fixed reason and optional registered module ID.
+  /// Returns: State error. Side effects: None. Notes: Never pass an object ID.
+  ReplicaSetupException(this.issue, {this.module}) : super(issue.name);
+  final ReplicaSetupIssue issue;
+  final String? module;
+}
+
+/// Purpose: Surface legacy blockers before staging and recheck them at commit.
+/// Inputs: Current app directory. Returns: Completion if the old session is safe.
+/// Side effects: Reads local journal files only. Notes: Never clears pending work.
+Future<void> _checkLegacy(Directory dir) async {
+  const journal = SyncJournalStore();
+  if ((await journal.readJournal(dir))?.hasUncertainWrites == true) {
+    throw ReplicaSetupException(ReplicaSetupIssue.legacyUncertain);
+  }
+  if ((await journal.readPendingConflicts(dir)).isNotEmpty) {
+    throw ReplicaSetupException(ReplicaSetupIssue.legacyConflict);
+  }
+}
+
 /// Local and remote values are displayed to this device only.
 typedef ReplicaReview = ({
   int revision,
@@ -29,30 +67,45 @@ ReplicaReview _compare(ReplicaSnapshot local, ReplicaSnapshot target) {
 }
 
 /// Purpose: Check the original files again after an asynchronous review.
-/// Inputs: Source root, registered layouts and reviewed rows. Returns: Completion.
-/// Side effects: Reads registered files and verifies images. Notes: Changed sources abort activation.
+/// Inputs: Source root, fingerprints of the reviewed modules and image metadata.
+/// Returns: Completion. Side effects: Reads local files on a worker.
+/// Notes: Compare original documents without invoking UI-dependent host code in another isolate.
 Future<void> _unchanged(
   Directory dir,
-  ReplicaMigration codec,
-  ReplicaSnapshot snapshot,
+  Map<String, ({String module, String? hash})> documents,
+  Map<String, String> images,
 ) => Isolate.run(() {
-  for (final module in codec.registry.modules) {
-    final file = File(p.join(dir.path, module.fileName));
-    final before = codec.document(module.moduleId, snapshot.rows);
+  for (final entry in documents.entries) {
+    final file = File(p.join(dir.path, entry.key));
+    final before = entry.value.hash;
     final type = FileSystemEntity.typeSync(file.path, followLinks: false);
     if (before == null && type == FileSystemEntityType.notFound) continue;
     if (before == null ||
         type != FileSystemEntityType.file ||
-        canonicalJsonEncode(jsonDecode(file.readAsStringSync())) !=
-            canonicalJsonEncode(jsonDecode(before))) {
-      throw StateError('Source changed during review');
+        sha256Hex(canonicalJsonEncode(jsonDecode(file.readAsStringSync()))) !=
+            before) {
+      throw ReplicaSetupException(
+        ReplicaSetupIssue.localChanged,
+        module: entry.value.module,
+      );
     }
   }
-  for (final e in snapshot.rows.entries.where((e) => e.key.module == _images)) {
-    _verified(
-      File(p.join(dir.path, 'images', e.key.id)),
-      e.value['sha256'] as String,
+  if (images.isNotEmpty &&
+      FileSystemEntity.isLinkSync(p.join(dir.path, 'images'))) {
+    throw ReplicaSetupException(
+      ReplicaSetupIssue.localChanged,
+      module: _images,
     );
+  }
+  for (final e in images.entries) {
+    try {
+      _verified(File(p.join(dir.path, 'images', e.key)), e.value);
+    } on FormatException {
+      throw ReplicaSetupException(
+        ReplicaSetupIssue.localChanged,
+        module: _images,
+      );
+    }
   }
 });
 
@@ -110,6 +163,7 @@ extension ReplicaActivation on ReplicaWorkspace {
       throw StateError('Invalid source selection');
     }
     final dir = await storage.getAppDir();
+    await _checkLegacy(dir);
     final root = ReplicaWorkspace._active(dir).parent;
     if (root.path.startsWith(r'\\') || FileSystemEntity.isLinkSync(root.path)) {
       throw StateError('Local storage required');
@@ -192,6 +246,14 @@ final class ReplicaSetup {
   final Future<bool> Function() _authorized;
   Replica? _local, _target;
   late final ReplicaSnapshot _original;
+  final _documents = <String, ({String module, String? hash})>{};
+  final _imagesByName = <String, String>{};
+  ReplicaSetupPhase _phase = ReplicaSetupPhase.verifying;
+
+  /// Purpose: Indicate whether registration may need reconciliation.
+  /// Inputs: None. Returns: Last activation stage. Side effects: None.
+  /// Notes: Publication may succeed even if a network reply was lost.
+  ReplicaSetupPhase get phase => _phase;
   late final ReplicaReview review;
   late final Map<String, int> counts;
   late final ReplicaSync _transport;
@@ -213,11 +275,28 @@ final class ReplicaSetup {
     }
   }
 
+  /// Purpose: Capture validated local fingerprints and prepare the selected view.
+  /// Inputs: None. Returns: Completion. Side effects: Writes only the private candidate.
+  /// Notes: Fingerprints are taken from the reviewed snapshot before user interaction.
   Future<void> _prepare() async {
     final codec = _workspace.codec;
     final local = _local = await _open('local');
     await codec.fromDirectory(local, _dir, allowEmpty: true);
     _original = await local.snapshot();
+    for (final module in codec.registry.modules) {
+      final text = codec.document(module.moduleId, _original.rows);
+      _documents[module.fileName] = (
+        module: module.moduleId,
+        hash: text == null
+            ? null
+            : sha256Hex(canonicalJsonEncode(jsonDecode(text))),
+      );
+    }
+    for (final e in _original.rows.entries) {
+      if (e.key.module == _images) {
+        _imagesByName[e.key.id] = e.value['sha256'] as String;
+      }
+    }
     final target = _target = source == ReplicaSource.local
         ? local
         : await _open('target');
@@ -230,11 +309,10 @@ final class ReplicaSetup {
     final checked = _workspace._probe;
     if (checked != null && checked.endpoint == _endpoint(config)) {
       _transport._probedUntil = checked.until;
-      _workspace._probe = null;
     }
     if (source != ReplicaSource.registered &&
         await _transport.discover() != dataset) {
-      throw StateError('Registration changed');
+      throw ReplicaSetupException(ReplicaSetupIssue.remoteChanged);
     }
     if (source == ReplicaSource.registered) {
       await _transport.sync(pullOnly: true, expectedDataset: dataset);
@@ -250,53 +328,78 @@ final class ReplicaSetup {
     _remoteRevision = (await target.status()).remoteRevision;
     counts = {
       for (final name in codec.layout.keys)
-        name: candidate.rows.keys
-            .where(
-              (k) =>
-                  k.module == name &&
-                  (k.id != 'header' || codec.layout[name]!.isEmpty),
-            )
-            .length,
+        name:
+            candidate.rows.keys
+                .where(
+                  (k) =>
+                      k.module == name &&
+                      (k.id != 'header' || codec.layout[name]!.isEmpty),
+                )
+                .length +
+            _inlineCount(codec, name, candidate),
     };
     review = _compare(_original, candidate);
   }
 
+  /// Purpose: Include every item in a list retained inside the document header.
+  /// Inputs: Declared repeatable fields, module and preview snapshot.
+  /// Returns: Additional visible record count. Side effects: None.
+  /// Notes: Lists with unique keys are counted from their regular rows.
+  static int _inlineCount(
+    ReplicaMigration codec,
+    String module,
+    ReplicaSnapshot snapshot,
+  ) {
+    final fields =
+        snapshot.rows[(module: module, id: 'header')]?['fields']
+            as ReplicaValue?;
+    var count = 0;
+    for (final (name, field) in codec.inlineOnDuplicate) {
+      if (name != module) continue;
+      final items = fields?[field];
+      if (items is List) count += items.length;
+    }
+    return count;
+  }
+
   /// Purpose: Commit only the selected local differences then atomically switch stores.
-  /// Inputs: Explicit local selections. Returns: Durable activation status.
+  /// Inputs: Explicit local selections and an optional progress callback. Returns: Durable activation status.
   /// Side effects: May register a new dataset, suspends legacy automatic sync and renames a checked directory.
   /// Notes: Concurrent registration, stale preview and interrupted writes leave v1 authoritative.
-  Future<ReplicaStatus> activate({Set<ReplicaKey> keepLocal = const {}}) async {
-    if (_used || !review.entries.keys.toSet().containsAll(keepLocal)) {
+  Future<ReplicaStatus> activate({
+    Set<ReplicaKey> keepLocal = const {},
+    void Function(ReplicaSetupPhase)? onPhase,
+  }) async {
+    if (_used ||
+        _disposed ||
+        !review.entries.keys.toSet().containsAll(keepLocal)) {
       throw StateError('Invalid activation');
     }
-    _used = true;
     final target = _target!;
     final workspace = _workspace;
     final coord = SyncOperationCoordinator.forDirectory(_dir);
     final result = await coord.tryRunExclusive<ReplicaStatus>(
       SyncOperationKind.storageMigration,
       (token) => workspace._exclusive(() async {
+        _used = true;
+        onPhase?.call(_phase);
         if (!await _authorized() ||
             await workspace.enabled() ||
             !p.equals(
               (await workspace.storage.getAppDir()).absolute.path,
               _dir.absolute.path,
             )) {
-          throw StateError('Activation no longer valid');
+          throw ReplicaSetupException(ReplicaSetupIssue.connectionChanged);
         }
-        const journal = SyncJournalStore();
-        if ((await journal.readJournal(_dir))?.hasUncertainWrites == true ||
-            (await journal.readPendingConflicts(_dir)).isNotEmpty) {
-          throw StateError('Review previous sync first');
-        }
-        await _unchanged(_dir, workspace.codec, _original);
+        await _checkLegacy(_dir);
+        await _unchanged(_dir, _documents, _imagesByName);
         if (source == ReplicaSource.registered) {
           final latest = await _transport.sync(
             pullOnly: true,
             expectedDataset: dataset,
           );
           if (latest.remoteRevision != _remoteRevision) {
-            throw StateError('Remote changed during review');
+            throw ReplicaSetupException(ReplicaSetupIssue.remoteChanged);
           }
         }
         if (keepLocal.isNotEmpty) {
@@ -324,6 +427,8 @@ final class ReplicaSetup {
         await target._run((db) => db.projectImages());
         token.throwIfCancelled();
         if (source != ReplicaSource.registered) {
+          _phase = ReplicaSetupPhase.publishing;
+          onPhase?.call(_phase);
           await _transport.sync(initialize: true, createOnly: true);
         }
         final status = await target.status();
@@ -332,6 +437,8 @@ final class ReplicaSetup {
             status.conflicts != 0) {
           throw StateError('Incomplete registration');
         }
+        _phase = ReplicaSetupPhase.installing;
+        onPhase?.call(_phase);
         final destination = ReplicaWorkspace._active(_dir);
         final sourceDir = Directory(
           p.join(
@@ -345,7 +452,7 @@ final class ReplicaSetup {
           File(p.join(sourceDir.path, 'webdav_config.json')),
           jsonEncode(inactive.toJson()),
         );
-        await _unchanged(_dir, workspace.codec, _original);
+        await _unchanged(_dir, _documents, _imagesByName);
         if (await legacy.exists()) {
           final old = jsonDecode(await legacy.readAsString()) as ReplicaValue;
           if (old['autoSync'] == true) {
@@ -363,7 +470,7 @@ final class ReplicaSetup {
       }),
     );
     if (!result.acquired) {
-      throw StateError('Another operation is still running');
+      throw ReplicaSetupException(ReplicaSetupIssue.busy);
     }
     return result.value!;
   }
