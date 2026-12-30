@@ -42,7 +42,10 @@ data through `read`, `write` and `transaction`. Supply the same workspace to the
 WebDAV configuration and scheduler adapters. Do not move an open WAL with a file copier.
 
 The setup panel shows the resolved directory before sending a probe. The probe checks exclusive
-creation and conditional replacement with two competing writes. A failing probe stops setup.
+creation and conditional replacement with two competing writes. If both writers receive HTTP 423,
+only the disposable probe can retry a writer alone. Each phase still requires one winner, an
+independent HTTP 412 and verified readback. A failing probe stops setup. Hosts may provide
+`ReplicaErrorLabels` for localized troubleshooting alongside the step and HTTP status.
 The probe cannot certify server durability through a power loss. The server can read stored
 objects. Use HTTPS. There is no silent rollback to the file protocol or automatic removal of
 old objects. The compressed and expanded pack limits are each 64 MiB.

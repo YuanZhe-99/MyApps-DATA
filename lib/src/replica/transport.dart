@@ -3,13 +3,14 @@ part of 'replica.dart';
 /// A classified transport failure with no request body, URL or credentials.
 final class ReplicaHttpException implements Exception {
   /// Purpose: Retain the HTTP status and optional server retry hint.
-  /// Inputs: Status code and retry delay.
+  /// Inputs: Status code, retry delay and optional HTTP verb.
   /// Returns: A classified error.
   /// Side effects: None.
   /// Notes: Timed-out writes are reconciled from the durable outgoing batch.
-  const ReplicaHttpException(this.status, this.retryAfter);
+  const ReplicaHttpException(this.status, this.retryAfter, {this.method});
   final int status;
   final Duration? retryAfter;
+  final String? method;
 
   /// Purpose: Format a safe diagnostic.
   /// Inputs: None.
@@ -20,7 +21,12 @@ final class ReplicaHttpException implements Exception {
   String toString() => 'WebDAV HTTP $status';
 }
 
-typedef _Response = ({int status, Uint8List bytes, String? etag});
+typedef _Response = ({
+  int status,
+  Uint8List bytes,
+  String? etag,
+  Stopwatch? readAge,
+});
 
 /// Purpose: Reject weak, absent or malformed validators for compare-and-set.
 /// Inputs: Response containing a current representation.
@@ -91,11 +97,28 @@ final class _Dav {
   /// Notes: The same application ID is independently checked in every descriptor.
   String get endpoint => _endpoint(config);
 
+  /// Purpose: Address a parent within the user-selected directory hierarchy.
+  /// Inputs: Number of trailing remotePath components to omit.
+  /// Returns: Validated collection URI. Side effects: None.
+  /// Notes: The server URL and its ancestors are never MKCOL targets.
+  Uri _parent(int omit) {
+    final depth = config.remotePath
+        .trim()
+        .split('/')
+        .where((s) => s.isNotEmpty)
+        .length;
+    if (omit <= 0 || omit >= depth) throw ArgumentError('Invalid parent');
+    final parts = root.pathSegments;
+    return root.replace(
+      pathSegments: [...parts.take(parts.length - 1 - omit), ''],
+    );
+  }
+
   /// Purpose: Issue a single bounded, non-redirecting WebDAV request.
   /// Inputs: Static relative target, method, optional validators, payload and allowed statuses.
   /// Returns: Bounded body and entity tag.
   /// Side effects: One authenticated request without implicit retries.
-  /// Notes: Null target is reserved for creating the configured collection.
+  /// Notes: Only MKCOL may address the configured collection or a parent in remotePath.
   Future<_Response> request(
     String verb,
     String? target, {
@@ -105,10 +128,16 @@ final class _Dav {
     Set<int> accept = const {200},
     int limit = 262144,
     bool legacyRead = false,
+    int omitFolders = 0,
   }) async {
     final Uri address;
-    if (legacyRead) {
-      if (verb != 'GET' || target == null || bytes != null) {
+    if (target == null) {
+      if (verb != 'MKCOL' || legacyRead) {
+        throw ArgumentError('Invalid collection request');
+      }
+      address = omitFolders == 0 ? root : _parent(omitFolders);
+    } else if (legacyRead) {
+      if (verb != 'GET' || bytes != null) {
         throw ArgumentError('Read-only legacy source');
       }
       final parts = target.split('/');
@@ -124,7 +153,7 @@ final class _Dav {
         ],
       );
     } else {
-      address = target == null ? root : root.resolve('v2/$target');
+      address = root.resolve('v2/$target');
     }
     token.throwIfCancelled();
     if (target != null &&
@@ -168,13 +197,22 @@ final class _Dav {
         throw ReplicaHttpException(
           response.statusCode,
           parseHttpRetryAfter(response.headers['retry-after']),
+          method: verb,
         );
       }
       token.throwIfCancelled();
+      // A Nextcloud 304 can omit OC-ETag even when a 200 includes it.
+      final nextcloudRead =
+          verb == 'GET' &&
+          !legacyRead &&
+          (root.path.contains('/remote.php/') ||
+              response.headers.containsKey('oc-etag') ||
+              response.headers.containsKey('x-user-id'));
       return (
         status: response.statusCode,
         bytes: sink.takeBytes(),
         etag: response.headers['etag'],
+        readAge: nextcloudRead ? (Stopwatch()..start()) : null,
       );
     } finally {
       token.removeListener(cancel);
@@ -183,13 +221,41 @@ final class _Dav {
     }
   }
 
+  /// Purpose: Keep Nextcloud from reusing a same-second validator on replacement.
+  /// Inputs: Read that supplied or confirmed the precondition. Returns: Completion.
+  /// Side effects: Waits only for the remaining interval, without network traffic.
+  /// Notes: The caller still sends the original If-Match and checks the result.
+  Future<void> beforeReplace(_Response previous) async {
+    final age = previous.readAge;
+    if (age == null) return;
+    final remaining = const Duration(milliseconds: 1050) - age.elapsed;
+    if (remaining > Duration.zero) {
+      await Future.any([Future<void>.delayed(remaining), token.whenCancelled]);
+    }
+    token.throwIfCancelled();
+  }
+
   /// Purpose: Create an app-owned collection on initial setup only.
   /// Inputs: Relative directory.
   /// Returns: Completion.
-  /// Side effects: Sends MKCOL.
+  /// Side effects: Sends MKCOL, resolving missing parents only after HTTP 409.
   /// Notes: A subsequent probe validates an already present collection.
   Future<void> mkdir(String? path) async {
-    await request('MKCOL', path, accept: const {201, 405});
+    const accepted = {201, 405};
+    try {
+      await request('MKCOL', path, accept: accepted);
+    } on ReplicaHttpException catch (error) {
+      if (path != null || error.status != 409) rethrow;
+      final depth = config.remotePath
+          .trim()
+          .split('/')
+          .where((s) => s.isNotEmpty)
+          .length;
+      if (depth < 2) rethrow;
+      for (var omit = depth - 1; omit >= 0; omit--) {
+        await request('MKCOL', null, omitFolders: omit, accept: accepted);
+      }
+    }
   }
 
   /// Purpose: Compare-and-set or exclusively create one remote file.
@@ -213,7 +279,7 @@ final class _Dav {
   /// Inputs: None.
   /// Returns: Completion only on a verified server.
   /// Side effects: Creates and removes a random disposable probe in v2/.
-  /// Notes: A probe cannot certify crash atomicity on an arbitrary server.
+  /// Notes: Nextcloud can lock both writers. A lock never proves a precondition.
   Future<void> probe() async {
     final name = 'probe-${_uuid.v4()}';
     const first = [1, 2, 3];
@@ -222,33 +288,74 @@ final class _Dav {
     const second = [4, 5, 6];
     const other = [7, 8, 9];
     var created = false;
+
+    /// Purpose: Determine the sole successful conditional writer, if any.
+    /// Inputs: Distinct payloads and the original precondition. Returns: Whether the left writer won.
+    /// Side effects: Writes only the random probe and records ownership for cleanup.
+    /// Notes: Wait for both replies. If both were locked, retry one alone once.
+    Future<bool> race(List<int> left, List<int> right, {String? match}) async {
+      Duration delay = const Duration(milliseconds: 150);
+      ReplicaHttpException? missing;
+
+      /// Purpose: Distinguish lock contention from rejection of a stale write.
+      /// Inputs: Probe bytes. Returns: Success, rejection or null on contention.
+      /// Side effects: One PUT. Notes: A 404 is provisional only during concurrent creation.
+      Future<bool?> attempt(List<int> value) async {
+        try {
+          final won = await put(name, value, match: match);
+          if (won && match == null) created = true;
+          return won;
+        } on ReplicaHttpException catch (error) {
+          if (match == null && error.status == 404) {
+            missing = error;
+            return null;
+          }
+          if (error.status != 423) rethrow;
+          final retry = error.retryAfter;
+          if (retry != null && retry > delay) {
+            if (retry > const Duration(seconds: 1)) rethrow;
+            delay = retry;
+          }
+          return null;
+        }
+      }
+
+      final results = await Future.wait([attempt(left), attempt(right)]);
+      if (missing != null && !created) throw missing!;
+      if (results.every((v) => v == null)) {
+        await Future<void>.delayed(delay);
+        final won = await put(name, left, match: match);
+        if (won && match == null) created = true;
+        if (!won) throw UnsupportedError('No verified conditional writer');
+        return true;
+      }
+      if ((results.first == true) == (results.last == true)) {
+        throw UnsupportedError('Expected one conditional writer');
+      }
+      return results.first == true;
+    }
+
     try {
-      final createdResults = await Future.wait([
-        put(name, first),
-        put(name, second),
-      ]);
-      created = createdResults.any((v) => v);
-      if (createdResults[0] == createdResults[1] || await put(name, other)) {
+      final firstWon = await race(first, second);
+      if (await put(name, other)) {
         throw UnsupportedError('Exclusive creation failed');
       }
       final initial = await request('GET', name);
-      final expected = createdResults[0] ? first : second;
+      final expected = firstWon ? first : second;
       if (sha256BytesHex(initial.bytes) != sha256BytesHex(expected)) {
         throw UnsupportedError('Create verification failed');
       }
       final etag = _strong(initial);
-      final alternate = createdResults[0] ? second : first;
-      final results = await Future.wait([
-        put(name, alternate, match: etag),
-        put(name, other, match: etag),
-      ]);
-      if (results[0] == results[1] || await put(name, first, match: etag)) {
+      final alternate = firstWon ? second : first;
+      await beforeReplace(initial);
+      final alternateWon = await race(alternate, other, match: etag);
+      if (await put(name, first, match: etag)) {
         throw UnsupportedError('Conditional replacement failed');
       }
       final after = await request('GET', name);
       if (_strong(after) == etag ||
           sha256BytesHex(after.bytes) !=
-              sha256BytesHex(results[0] ? alternate : other)) {
+              sha256BytesHex(alternateWon ? alternate : other)) {
         throw UnsupportedError('Read-after-write verification failed');
       }
     } finally {
@@ -275,7 +382,9 @@ final class _Dav {
     }
     var response = await request('GET', '$path/$hash', limit: _maxObject);
     if (bytes != null && sha256BytesHex(response.bytes) != hash) {
-      await put('$path/$hash', bytes, match: _strong(response));
+      final tag = _strong(response);
+      await beforeReplace(response);
+      await put('$path/$hash', bytes, match: tag);
       response = await request('GET', '$path/$hash', limit: _maxObject);
     }
     if (sha256BytesHex(response.bytes) != hash) {

@@ -613,7 +613,7 @@ final class ReplicaSync {
   /// Inputs: Session and registered dataset.
   /// Returns: False only when an observed competing write needs a bounded retry.
   /// Side effects: Transfers and applies validated changes.
-  /// Notes: An ambiguous PUT leaves its exact bytes in SQLite for the next session.
+  /// Notes: Preserve the precondition across the Nextcloud time boundary. An ambiguous PUT leaves its exact bytes in SQLite.
   Future<bool> _round(_Dav dav, String id, {required bool pullOnly}) async {
     final endpoint = dav.endpoint;
     var view = await replica._cursor(endpoint);
@@ -703,6 +703,7 @@ final class ReplicaSync {
     if (batch == null) return true;
     final next = batch.header['head'] as ReplicaValue;
     await _upload(dav, id, batch);
+    await dav.beforeReplace(response);
     final published = await dav.request(
       'PUT',
       target,

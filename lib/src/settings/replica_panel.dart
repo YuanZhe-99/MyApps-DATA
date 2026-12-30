@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show HandshakeException, SocketException;
 
+import 'package:http/http.dart' show ClientException;
 import 'package:material_ui/material_ui.dart';
 
 import '../replica/replica.dart';
@@ -42,6 +45,16 @@ typedef ReplicaLabels = ({
   String Function(String) module,
 });
 
+/// Optional host translations for recoverable WebDAV setup errors.
+typedef ReplicaErrorLabels = ({
+  String address,
+  String locked,
+  String limited,
+  String quota,
+  String server,
+  String network,
+});
+
 /// The first action is always local. Server checks follow explicit consent.
 class MyAppsReplicaPanel extends StatelessWidget {
   /// Purpose: Bind setup, review and restore approval to the current workspace.
@@ -51,6 +64,7 @@ class MyAppsReplicaPanel extends StatelessWidget {
     super.key,
     required this.workspace,
     required this.labels,
+    this.errorLabels,
     required this.configured,
     required this.config,
     required this.ensure,
@@ -60,6 +74,7 @@ class MyAppsReplicaPanel extends StatelessWidget {
   });
   final ReplicaWorkspace workspace;
   final ReplicaLabels labels;
+  final ReplicaErrorLabels? errorLabels;
   final bool configured, busy;
   final WebDAVConfig Function() config;
   final Future<bool> Function(BuildContext, WebDAVConfig) ensure;
@@ -178,6 +193,7 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
   late final ReplicaStatus? initial = workspace.state.value;
   bool checking = false, choose = false;
   String? error;
+  late String step;
   ReplicaSetup? draft;
   ReplicaReview? review;
   final selections = <ReplicaKey, bool>{};
@@ -189,12 +205,57 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
     super.dispose();
   }
 
+  /// Purpose: Explain a failed step without exposing the account, URL or server reply.
+  /// Inputs: Caught error. Returns: Localized advice and safe diagnostic fields.
+  /// Side effects: None. Notes: Never interpolate exception text or request paths.
+  String _failure(Object cause) {
+    final hints = widget.panel.errorLabels;
+    final details = [step];
+    if (cause is ReplicaHttpException) {
+      final method = cause.method;
+      if (method != null &&
+          const {'GET', 'MKCOL', 'PUT', 'DELETE'}.contains(method)) {
+        details.add(method);
+      }
+      details.add('HTTP ${cause.status}');
+    } else if (cause is HandshakeException) {
+      details.add('TLS');
+    }
+    final advice = switch (cause) {
+      UnsupportedError() => labels.unsupported,
+      ReplicaHttpException(:final status) => switch (status) {
+        401 || 403 => labels.denied,
+        423 => hints?.locked ?? labels.changed,
+        429 => hints?.limited ?? labels.changed,
+        507 => hints?.quota ?? labels.failure,
+        412 => labels.changed,
+        408 || 504 => hints?.network ?? labels.failure,
+        >= 300 && < 400 ||
+        400 ||
+        404 ||
+        405 ||
+        409 => hints?.address ?? labels.configure,
+        _ => hints?.server ?? labels.failure,
+      },
+      ArgumentError() => hints?.address ?? labels.configure,
+      HandshakeException() ||
+      SocketException() ||
+      TimeoutException() ||
+      ClientException() => hints?.network ?? labels.failure,
+      FormatException() || TypeError() => labels.invalid,
+      StateError() => labels.changed,
+      _ => labels.failure,
+    };
+    return '${details.join(' · ')}\n$advice';
+  }
+
   /// Purpose: Guard repeated taps and report safe actionable errors.
-  /// Inputs: Requested operation. Returns: Completion. Side effects: Updates progress.
+  /// Inputs: Localized step and requested operation. Returns: Completion. Side effects: Updates progress.
   /// Notes: Neither HTTP bodies nor endpoint credentials enter diagnostics.
-  Future<void> _run(Future<void> Function() action) async {
+  Future<void> _run(String label, Future<void> Function() action) async {
     if (checking) return;
     setState(() {
+      step = label;
       checking = true;
       error = null;
     });
@@ -202,13 +263,7 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
       await action();
     } catch (e) {
       if (!mounted) return;
-      error = switch (e) {
-        UnsupportedError() => labels.unsupported,
-        ReplicaHttpException(status: 401 || 403) => labels.denied,
-        FormatException() || TypeError() => labels.invalid,
-        StateError() => labels.changed,
-        _ => labels.failure,
-      };
+      error = _failure(e);
       await draft?.dispose();
       draft = null;
       review = null;
@@ -237,6 +292,7 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
     if (id == null) {
       choose = true;
     } else {
+      step = labels.join;
       await _prepare(ReplicaSource.registered, id);
     }
   }
@@ -374,6 +430,15 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
         : labels.disclosure;
     final ready =
         initial == null || paused || selections.length == entries.length;
+    final nextLabel = paused
+        ? labels.approve
+        : reviewing
+        ? initial == null
+              ? labels.activate
+              : labels.apply
+        : initial == null
+        ? labels.check
+        : labels.review;
     return PopScope(
       canPop: !checking,
       child: Scaffold(
@@ -467,6 +532,7 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
                                 onPressed: checking
                                     ? null
                                     : () => _run(
+                                        labels.localSource,
                                         () => _prepare(ReplicaSource.local),
                                       ),
                                 icon: const Icon(Icons.phone_android),
@@ -478,6 +544,7 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
                                 onPressed: checking
                                     ? null
                                     : () => _run(
+                                        labels.legacySource,
                                         () =>
                                             _prepare(ReplicaSource.legacyCloud),
                                       ),
@@ -500,6 +567,7 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
                           onPressed: checking || (reviewing && !ready)
                               ? null
                               : () => _run(
+                                  nextLabel,
                                   paused || reviewing
                                       ? _apply
                                       : initial == null
@@ -507,17 +575,7 @@ class _ReplicaFlowState extends State<_ReplicaFlow> {
                                       : () async =>
                                             _show(await workspace.review()),
                                 ),
-                          child: Text(
-                            paused
-                                ? labels.approve
-                                : reviewing
-                                ? initial == null
-                                      ? labels.activate
-                                      : labels.apply
-                                : initial == null
-                                ? labels.check
-                                : labels.review,
-                          ),
+                          child: Text(nextLabel),
                         ),
                       ),
                     ),

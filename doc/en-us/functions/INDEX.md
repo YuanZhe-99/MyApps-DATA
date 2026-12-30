@@ -12,7 +12,7 @@ WebDAV privacy notice: [webdav_privacy_notice.dart](src/settings/webdav_privacy_
 Trusted-host warning: [trusted_host_warning.dart](src/settings/trusted_host_warning.md)
 (three classes, constructors, a build method and a dialog helper; eight declarations).
 
-The `lib/` inventory covers **704** declarations (704 Tier A and 0 Tier B).
+The `lib/` inventory covers **708** declarations (708 Tier A and 0 Tier B).
 
 This index covers every declaration under `lib/src/`. Every
 new source file must gain a row here and its own page under `functions/`, mirroring the source
@@ -27,14 +27,14 @@ path with `lib/` dropped and `.dart` replaced by `.md`.
 | `lib/src/replica/workspace.dart` | [src/replica/workspace.md](src/replica/workspace.md) | 29 | 29 |
 | `lib/src/replica/documents.dart` | [src/replica/documents.md](src/replica/documents.md) | 19 | 19 |
 | `lib/src/replica/setup.dart` | [src/replica/setup.md](src/replica/setup.md) | 15 | 15 |
-| `lib/src/settings/replica_panel.dart` | [src/settings/replica_panel.md](src/settings/replica_panel.md) | 19 | 19 |
+| `lib/src/settings/replica_panel.dart` | [src/settings/replica_panel.md](src/settings/replica_panel.md) | 21 | 21 |
 | `lib/src/replica/replica.dart` | [src/replica/replica.md](src/replica/replica.md) | 27 | 27 |
 | `lib/src/replica/ledger.dart` | [src/replica/ledger.md](src/replica/ledger.md) | 20 | 20 |
 | `lib/src/replica/migration.dart` | [src/replica/migration.md](src/replica/migration.md) | 9 | 9 |
 | `lib/src/replica/module_timeline.dart` | [src/replica/module_timeline.md](src/replica/module_timeline.md) | 14 | 14 |
 | `lib/src/replica/timeline.dart` | [src/replica/timeline.md](src/replica/timeline.md) | 17 | 17 |
 | `lib/src/replica/sync.dart` | [src/replica/sync.md](src/replica/sync.md) | 26 | 26 |
-| `lib/src/replica/transport.dart` | [src/replica/transport.md](src/replica/transport.md) | 15 | 15 |
+| `lib/src/replica/transport.dart` | [src/replica/transport.md](src/replica/transport.md) | 17 | 17 |
 | `lib/src/webdav/sync_progress.dart` | [src/webdav/sync_progress.md](src/webdav/sync_progress.md) | 6 | 6 |
 | `lib/src/sync/sync_wake_lock.dart` | [src/sync/sync_wake_lock.md](src/sync/sync_wake_lock.md) | 4 | 4 |
 | `lib/src/json/json_preservation.dart` | [src/json/json_preservation.md](src/json/json_preservation.md) | 9 | 9 |

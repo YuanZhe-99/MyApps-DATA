@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.1 - 2026-12-30
+
+- Handle temporary Nextcloud file locks during WebDAV v2 setup and joining. Verify exclusive creation, stale write rejection, strong ETags and file contents before publishing.
+- Prevent same-second Nextcloud ETag reuse during both server checks and conditional updates. Count object upload time towards the interval and keep idle sync at one request.
+- Create missing parent folders within a custom path after HTTP 409. Report setup failures with the step, HTTP status and localized recovery guidance.
+
 ## 1.4.0 - 2026-12-30
 
 - Add a consent-gated setup and review flow for first publication, optional read-only legacy import and joining an existing WebDAV v2 library.

@@ -80,18 +80,22 @@ void main() {
   late Directory temp;
   late Replica a, b;
   late ReplicaSync first, second;
-  ReplicaSync connect(Replica db, {String path = '/App', bool allow = true}) =>
-      ReplicaSync(
-        db,
-        WebDAVConfig(
-          serverUrl: 'https://dav.test/dav/base/',
-          username: 'u',
-          password: 'fixture',
-          remotePath: path,
-        ),
-        client: server.client,
-        authorized: () async => allow,
-      );
+  ReplicaSync connect(
+    Replica db, {
+    String path = '/App',
+    bool allow = true,
+    http.Client? client,
+  }) => ReplicaSync(
+    db,
+    WebDAVConfig(
+      serverUrl: 'https://dav.test/dav/base/',
+      username: 'u',
+      password: 'fixture',
+      remotePath: path,
+    ),
+    client: client ?? server.client,
+    authorized: () async => allow,
+  );
   Future<Replica> open(String name, {String app = 'app'}) async {
     final db = await Replica.open(Directory('${temp.path}/$name'), appId: app);
     addTearDown(db.close);
@@ -190,6 +194,242 @@ void main() {
       await expectLater(foreign.sync(), throwsFormatException);
     },
   );
+
+  for (final locks in [
+    {1},
+    {2},
+    {1, 2},
+  ]) {
+    test(
+      'Nextcloud locks $locks still require two independent 412 responses',
+      () async {
+        final counts = {false: 0, true: 0};
+        final rejected = <bool>[];
+        final client = MockClient((r) async {
+          if (r.method != 'PUT') return server.handle(r);
+          final replace = r.headers.containsKey('if-match');
+          if (!replace) expect(r.headers['if-none-match'], '*');
+          final index = counts.update(replace, (v) => v + 1);
+          if (locks.contains(index)) return http.Response('locked', 423);
+          final result = await server.handle(r);
+          if (result.statusCode == 412) rejected.add(replace);
+          return result;
+        });
+        addTearDown(client.close);
+        await connect(a, client: client).probe();
+        expect(rejected, [false, true]);
+        expect(counts.values, everyElement(locks.length == 2 ? 4 : 3));
+        expect(server.files, isEmpty);
+        expect((await a.status()).dataset, isNull);
+      },
+    );
+  }
+
+  test(
+    'Nextcloud separates probe and manifest updates from the observed second',
+    () async {
+      final observed = <String, Stopwatch>{};
+      final manifests = <int>[];
+      var replacements = 0;
+      final client = MockClient((r) async {
+        final path = r.url.path;
+        if (r.method == 'PUT' && r.headers.containsKey('if-match')) {
+          expect(
+            observed[path]!.elapsed,
+            greaterThanOrEqualTo(const Duration(seconds: 1)),
+          );
+          replacements++;
+        }
+        final response = await server.handle(r);
+        if (r.method == 'GET') {
+          observed[path] = Stopwatch()..start();
+          if (path.endsWith('CURRENT.json')) manifests.add(response.statusCode);
+        }
+        return response;
+      });
+      addTearDown(client.close);
+      final sync = ReplicaSync(
+        a,
+        const WebDAVConfig(
+          serverUrl: 'https://dav.test/cloud/remote.php/dav/files/u',
+          username: 'u',
+          password: 'fixture',
+          remotePath: '/App',
+        ),
+        client: client,
+        authorized: () async => true,
+      );
+      await sync.sync(initialize: true);
+      expect(replacements, 3);
+      await a.commit({
+        key: {'v': 1},
+      });
+      server.log.clear();
+      expect((await sync.sync()).pending, 0);
+      expect(manifests.last, 304);
+      expect(replacements, 4);
+      expect(server.log, hasLength(4));
+      server.log.clear();
+      await sync.sync();
+      expect(server.log, hasLength(1));
+    },
+  );
+
+  test(
+    'a competing create may return 404 only with a verified winner',
+    () async {
+      for (final winners in [0, 1]) {
+        var creates = 0;
+        final client = MockClient((r) async {
+          if (r.method == 'PUT' &&
+              r.headers['if-none-match'] == '*' &&
+              ++creates <= 2 - winners) {
+            return http.Response('', 404);
+          }
+          return server.handle(r);
+        });
+        addTearDown(client.close);
+        final result = connect(a, client: client).probe();
+        if (winners == 0) {
+          await expectLater(
+            result,
+            throwsA(
+              isA<ReplicaHttpException>().having(
+                (e) => e.status,
+                'status',
+                404,
+              ),
+            ),
+          );
+          expect(creates, 2);
+          expect(server.log.where((s) => s.startsWith('DELETE')), isEmpty);
+        } else {
+          await result;
+          expect(creates, 3);
+        }
+        expect(server.files, isEmpty);
+      }
+    },
+  );
+
+  test('a lock cannot hide ignored duplicate or stale conditions', () async {
+    for (final failReplacement in [false, true]) {
+      var writes = 0;
+      final client = MockClient((r) async {
+        if (r.method == 'PUT' &&
+            r.headers.containsKey('if-match') == failReplacement) {
+          if (++writes == 2) return http.Response('', 423);
+          if (writes == 3) return http.Response('', 204);
+        }
+        return server.handle(r);
+      });
+      addTearDown(client.close);
+      await expectLater(
+        connect(a, client: client).sync(initialize: true),
+        throwsUnsupportedError,
+      );
+      expect(writes, 3);
+      expect(server.files, isEmpty);
+    }
+  });
+
+  test(
+    'persistent lock is bounded and a fresh setup can retry safely',
+    () async {
+      var writes = 0;
+      final client = MockClient((r) async {
+        if (r.method == 'PUT') {
+          writes++;
+          return http.Response('private body', 423);
+        }
+        return server.handle(r);
+      });
+      addTearDown(client.close);
+      await expectLater(
+        connect(a, client: client).sync(initialize: true),
+        throwsA(
+          isA<ReplicaHttpException>()
+              .having((e) => e.status, 'status', 423)
+              .having((e) => e.method, 'method', 'PUT')
+              .having((e) => e.toString(), 'safe message', 'WebDAV HTTP 423'),
+        ),
+      );
+      expect(writes, 3);
+      expect(server.log.where((s) => s.startsWith('DELETE')), isEmpty);
+      expect((await a.status()).dataset, isNull);
+      await first.sync(initialize: true);
+      expect((await a.status()).dataset, isNotNull);
+    },
+  );
+
+  test(
+    'failed peer still cleans up a confirmed probe and preserves the registered library',
+    () async {
+      await first.sync(initialize: true);
+      final original = {...server.files};
+      var writes = 0;
+      final client = MockClient((r) async {
+        if (r.method == 'PUT' && ++writes == 1) return http.Response('', 503);
+        return server.handle(r);
+      });
+      addTearDown(client.close);
+      await expectLater(
+        connect(b, client: client).sync(),
+        throwsA(
+          isA<ReplicaHttpException>().having((e) => e.status, 'status', 503),
+        ),
+      );
+      expect(server.log.last, startsWith('DELETE /dav/base/App/v2/probe-'));
+      expect(server.files, original);
+      expect((await b.status()).dataset, isNull);
+      await second.sync();
+      expect((await b.status()).dataset, (await a.status()).dataset);
+    },
+  );
+
+  test('only 409 creates missing parents inside the configured path', () async {
+    final folders = <String>[];
+    final client = MockClient((r) async {
+      if (r.method != 'MKCOL') return server.handle(r);
+      expect(r.followRedirects, isFalse);
+      folders.add(Uri.decodeFull(r.url.path));
+      return http.Response('', switch (folders.length) {
+        1 => 409,
+        2 => 405,
+        _ => 201,
+      });
+    });
+    addTearDown(client.close);
+    await connect(a, client: client, path: '/custom name/日常/App/').probe();
+    expect(folders, [
+      '/dav/base/custom name/日常/App/',
+      '/dav/base/custom name/',
+      '/dav/base/custom name/日常/',
+      '/dav/base/custom name/日常/App/',
+      '/dav/base/custom name/日常/App/v2/',
+    ]);
+    expect(server.files, isEmpty);
+    for (final code in [301, 401, 403, 404, 409, 423, 429, 507]) {
+      var count = 0;
+      final bad = MockClient((r) async {
+        expect(r.followRedirects, isFalse);
+        count++;
+        return http.Response('private body', code);
+      });
+      addTearDown(bad.close);
+      await expectLater(
+        connect(
+          a,
+          client: bad,
+          path: code == 409 ? '/App' : '/one/two',
+        ).probe(),
+        throwsA(
+          isA<ReplicaHttpException>().having((e) => e.status, 'status', code),
+        ),
+      );
+      expect(count, 1);
+    }
+  });
 
   test('single request when idle, 4 for an edit and 2 for its pull', () async {
     await a.commit({

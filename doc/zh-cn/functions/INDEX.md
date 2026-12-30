@@ -12,7 +12,7 @@ WebDAV 隐私提醒：[webdav_privacy_notice.dart](src/settings/webdav_privacy_n
 受信任主机警告：[trusted_host_warning.dart](src/settings/trusted_host_warning.md)
 （三个类、构造器、一个 build 方法和一个对话框辅助函数，共八个声明）。
 
-`lib/` 中已记录的声明总数为 **704**（Tier A 为 704，Tier B 为 0）。
+`lib/` 中已记录的声明总数为 **708**（Tier A 为 708，Tier B 为 0）。
 
 本索引覆盖 `lib/src/` 下的每个声明。每个新源文件都必须在此获得一行，并在 `functions/` 下获得自己的页面，路径与源路径镜像——去掉 `lib/`、把 `.dart` 换成 `.md`。
 
@@ -25,14 +25,14 @@ WebDAV 隐私提醒：[webdav_privacy_notice.dart](src/settings/webdav_privacy_n
 | `lib/src/replica/workspace.dart` | [src/replica/workspace.md](src/replica/workspace.md) | 29 | 29 |
 | `lib/src/replica/documents.dart` | [src/replica/documents.md](src/replica/documents.md) | 19 | 19 |
 | `lib/src/replica/setup.dart` | [src/replica/setup.md](src/replica/setup.md) | 15 | 15 |
-| `lib/src/settings/replica_panel.dart` | [src/settings/replica_panel.md](src/settings/replica_panel.md) | 19 | 19 |
+| `lib/src/settings/replica_panel.dart` | [src/settings/replica_panel.md](src/settings/replica_panel.md) | 21 | 21 |
 | `lib/src/replica/replica.dart` | [src/replica/replica.md](src/replica/replica.md) | 27 | 27 |
 | `lib/src/replica/ledger.dart` | [src/replica/ledger.md](src/replica/ledger.md) | 20 | 20 |
 | `lib/src/replica/migration.dart` | [src/replica/migration.md](src/replica/migration.md) | 9 | 9 |
 | `lib/src/replica/module_timeline.dart` | [src/replica/module_timeline.md](src/replica/module_timeline.md) | 14 | 14 |
 | `lib/src/replica/timeline.dart` | [src/replica/timeline.md](src/replica/timeline.md) | 17 | 17 |
 | `lib/src/replica/sync.dart` | [src/replica/sync.md](src/replica/sync.md) | 26 | 26 |
-| `lib/src/replica/transport.dart` | [src/replica/transport.md](src/replica/transport.md) | 15 | 15 |
+| `lib/src/replica/transport.dart` | [src/replica/transport.md](src/replica/transport.md) | 17 | 17 |
 | `lib/src/webdav/sync_progress.dart` | [src/webdav/sync_progress.md](src/webdav/sync_progress.md) | 6 | 6 |
 | `lib/src/sync/sync_wake_lock.dart` | [src/sync/sync_wake_lock.md](src/sync/sync_wake_lock.md) | 4 | 4 |
 | `lib/src/json/json_preservation.dart` | [src/json/json_preservation.md](src/json/json_preservation.md) | 9 | 9 |
