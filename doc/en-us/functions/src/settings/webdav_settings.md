@@ -9,8 +9,11 @@
 | `MyAppsWebDavSyncActions` constructor/build | Manual sync and force actions with external busy state |
 | `MyAppsWebDavAutoSync` constructor/build | Automatic-sync preference |
 | `MyAppsWebDavDisconnect` constructor/build | Disconnect affordance |
+| `WebDavStatusSnapshot`, `webDavStatusOf` | Expose pending work, failures, uncertainty, conflict state, warning counts and timestamps without raw diagnostics |
+| `MyAppsWebDavStatus` constructor/build | Present actionable states alongside the time of the last successful sync |
+| `_pairedActions` | Stack long controls when the available width or text scale requires it |
 
-Fifteen declarations (five classes, constructors and build methods). Applications
+Applications
 own controllers and their disposal, labels, default remote paths, credentials,
 confirmation dialogs, conflict resolution, progress text and persistence. The
 widgets perform no network or storage operations; actions only call supplied

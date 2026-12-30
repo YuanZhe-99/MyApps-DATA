@@ -18,6 +18,15 @@ lib/shared/services/import_export_service.dart
 
 本包集中维护这些逻辑。每个应用保留自己的数据模型、UI、存储中枢和应用特有的合并包装器。具体接入方式和验证记录在应用自身文档中。
 
+## 可选的记录存储
+
+`Replica` 在后台 isolate 中管理本地 SQLite 数据库。当前值、修订历史和待发变更在同一事务中提交。
+数据库只属于一个应用和一个绑定目标，须放在旧数据目录外的本地文件系统上。`ReplicaTimeline`
+独立保存检查点和增量。`ReplicaSync` 先上传不可变对象，再在应用配置的 `remotePath/v2/` 下
+有条件地更新 `CURRENT.json`。首次登记只允许创建，且最后执行。打开数据库不会触发迁移、
+开启同步或改变现有的文件引擎。`ModuleTimeline` 支持仍使用 JSON 文件的宿主独立创建 v3 备份，
+无需切换活动存储。设备本地的增量格式开关默认关闭。
+
 ## 行为契约
 
 在这里做任何结构性工作之前，先阅读 [invariants.md](invariants.md)。它包含：
@@ -28,6 +37,8 @@ lib/shared/services/import_export_service.dart
 共享行为和可配置策略见 [feature-matrix.md](feature-matrix.md)。
 
 ## 包结构
+
+设置与授权控件使用 Flutter 独立的 `material_ui` 包。嵌入控件时请提供对应的主题与本地化委托。
 
 通用数据管理设置呈现位于 `lib/src/settings/`。操作行和备份偏好接受应用文案、
 状态和回调；共享包管理呈现，应用保留路由和存储。

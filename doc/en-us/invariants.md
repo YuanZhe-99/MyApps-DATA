@@ -20,6 +20,14 @@ This content lives here because it is the behavior contract, not project-managem
 | I9 | All new/moved code carries the Function Explanation Layer doc-comment block; each app's AGENTS.md is updated in the same change set. |
 | I10 | The real Gitea address never appears in any committed file. |
 
+## Separate protocol and archive versions
+
+I1–I3 continue to govern the file engine. The optional record engine uses its own SQLite
+directory and an app-scoped `v2/` collection. It never acquires the file engine's remote lock.
+An explicit import may read legacy content. The optional `incrementalBackupEnabled` setting
+selects `backups/timeline-v3/` for new local recovery points. Existing bundles and their blobs
+remain independent. The same conflict, consent and restore safeguards apply to the new APIs.
+
 ## Unification rule
 
 Prefer consistent shared behavior for incidental differences rather than adding

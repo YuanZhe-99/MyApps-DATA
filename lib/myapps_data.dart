@@ -12,7 +12,9 @@
 /// this barrel only; consumers must not import `src/` paths directly.
 library;
 
+export 'src/replica/replica.dart';
 export 'src/settings/data_settings.dart';
+export 'src/settings/backup_timeline.dart';
 export 'src/settings/webdav_settings.dart';
 export 'src/settings/trusted_host_warning.dart';
 export 'src/settings/webdav_privacy_notice.dart';

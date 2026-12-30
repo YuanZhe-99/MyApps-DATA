@@ -6,7 +6,7 @@ ring logging under `.sync_base/` (added in 1.2.0).
 
 ## Declarations
 
-The file documents 45 declarations across:
+The file documents 46 declarations across:
 
 - Enums: `SyncErrorCategory`, `SyncHealthState`, `SyncModulePhase`.
 - Hash helpers: `sha256Hex`, `sha256BytesHex`.
@@ -14,8 +14,12 @@ The file documents 45 declarations across:
   `PersistedPendingConflict`, `PersistedSyncState`, `SyncDiagnosticEvent`.
 - Store: `SyncJournalStore` (`readJournal`, `writeJournal`, `clearJournal`, `writeStagedPayload`,
   `readStagedPayload`, `clearStaging`, `readPendingConflicts`, `writePendingConflicts`,
-  `readState`, `writeState`, `readEndpointIdentity`, `ensureEndpointNamespace`,
+  `readState`, `writeState`, `updateState`, `readEndpointIdentity`, `ensureEndpointNamespace`,
   `invalidateAfterLocalReplace`, `appendDiagnostic`, `readDiagnostics`).
+
+`updateState` queues each read and replacement together across store instances in one isolate.
+The scheduler updates only the fields it owns. `writeState` retains newer generation counters
+when the engine completes a request that began before a local edit.
 
 ## On-disk layout (`.sync_base/`)
 

@@ -21,6 +21,7 @@ app-provided `runSync` hook (typically delegating to `WebDavSyncEngine.sync`).
 | `AutoSyncScheduler.lastFailureAt` | getter | A | Time of the last failed sync. |
 | `AutoSyncScheduler.lastError` | getter | A | Last sync error message. |
 | `AutoSyncScheduler.hasPendingConflicts` | getter | A | Whether a conflict awaits manual resolution. |
+| `AutoSyncScheduler.hasUncertainWrites` | getter | A | Whether an uploaded change needs confirmation on the next sync. |
 | `AutoSyncScheduler.addOnLocalDataChanged` | method | A | Register a UI reload callback. |
 | `AutoSyncScheduler.removeOnLocalDataChanged` | method | A | Unregister a UI reload callback. |
 | `AutoSyncScheduler.addOnStatusChanged` | method | A | Register a status-change callback. |
@@ -71,6 +72,10 @@ domain actions. Leave hooks unset when another service owns the action.
 open pages exactly when the engine wrote local data or downloaded images.
 
 ## 1.2.0 stability additions
+
+The optional `localChanges` stream wakes the scheduler on committed revisions. `minimumInterval`
+limits burst frequency. The first attempt waits for startup state restoration, and a server
+`Retry-After` takes precedence over resume, reconnect, debounce and jitter.
 
 - Dirty-generation scheduling: `dirtyGeneration` / `completedGeneration` / `hasPendingLocalChanges`
   guarantee saves arriving during an in-flight sync run one coalesced follow-up sync, while

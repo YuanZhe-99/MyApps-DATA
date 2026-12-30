@@ -20,6 +20,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../modules/data_module.dart';
+import '../replica/replica.dart';
 import '../storage/atomic_io.dart';
 import '../storage/storage_adapter.dart';
 import '../webdav/sync_coordinator.dart';
@@ -63,7 +64,7 @@ class RestoreResult {
 /// One listed backup bundle.
 class BackupInfo {
   /// Purpose: Create a backup info instance.
-  /// Inputs: [file], [date], [sizeBytes], [corrupt].
+  /// Inputs: [file], [date], [sizeBytes], [corrupt], optional [changedRecords] for v3.
   /// Returns: A new [BackupInfo] instance.
   /// Side effects: None.
   /// Notes: [sizeBytes] includes referenced blob sizes for probed v2
@@ -73,6 +74,8 @@ class BackupInfo {
     required this.date,
     required this.sizeBytes,
     this.corrupt = false,
+    this.changedRecords,
+    this.beforeRestore = false,
   });
 
   /// Bundle file under `backups/`.
@@ -86,6 +89,12 @@ class BackupInfo {
 
   /// Whether the bundle JSON could not be parsed during probing.
   final bool corrupt;
+
+  /// Number of changed records in a timeline point, null for legacy bundles.
+  final int? changedRecords;
+
+  /// Whether this point was created to protect local changes before a restore.
+  final bool beforeRestore;
 
   /// Purpose: Format [sizeBytes] for display.
   /// Inputs: None.
@@ -105,7 +114,7 @@ class BackupInfo {
 class BackupEngine {
   /// Purpose: Create a backup engine.
   /// Inputs: [storage], [modules], [defaultRemotePath], and optional knobs
-  /// [syntheticImagesModule] (J3), [blobGcGrace] (J9), [probeMaxBytes] (J12),
+  /// [timeline], [syntheticImagesModule] (J3), [blobGcGrace] (J9), [probeMaxBytes] (J12),
   /// and [clock] for tests.
   /// Returns: A new [BackupEngine].
   /// Side effects: None until methods are invoked.
@@ -115,6 +124,7 @@ class BackupEngine {
     required this.storage,
     required this.modules,
     required this.defaultRemotePath,
+    this.timeline,
     this.syntheticImagesModule = false,
     this.blobGcGrace = const Duration(minutes: 10),
     this.probeMaxBytes = 4 * 1024 * 1024,
@@ -144,6 +154,12 @@ class BackupEngine {
   /// Ordered app module registry; iteration order matches the apps' module
   /// maps and therefore bundle key order and restore write order.
   final ModuleRegistry modules;
+
+  /// Optional record converter for new backups and existing v3 points.
+  final ModuleTimeline? timeline;
+  bool incremental = false;
+  bool _capturing = false;
+  static const _incrementalKey = 'incrementalBackupEnabled';
 
   /// Per-app fallback WebDAV path applied when a persisted config lacks the
   /// `remotePath` key, mirroring the sync engine's config load.
@@ -184,6 +200,7 @@ class BackupEngine {
   Future<void> loadSettings() async {
     final config = await storage.readConfig();
     autoBackupEnabled = config[autoBackupEnabledKey] as bool? ?? false;
+    incremental = timeline != null && config[_incrementalKey] == true;
     retentionDays = config[backupRetentionDaysKey] as int? ?? 0;
   }
 
@@ -197,6 +214,10 @@ class BackupEngine {
     final config = await storage.readConfig();
     config[autoBackupEnabledKey] = autoBackupEnabled;
     config[backupRetentionDaysKey] = retentionDays;
+    if (timeline != null &&
+        (incremental || config.containsKey(_incrementalKey))) {
+      config[_incrementalKey] = incremental;
+    }
     await storage.writeConfig(config);
   }
 
@@ -262,18 +283,23 @@ class BackupEngine {
     );
   }
 
-  /// Purpose: Create a backup now.
+  /// Purpose: Create a v2 backup or an opt-in v3 recovery point now.
   /// Inputs: None.
   /// Returns: The written bundle file, or null on any failure.
   /// Side effects: Writes the bundle JSON atomically, deduplicates images
   /// into `backups/blobs/`, then runs retention cleanup and blob GC.
-  /// Notes: Images are stored once per unique content hash; the bundle only
+  /// Notes: The incremental path reuses an unchanged point. Legacy images are stored once per unique content hash; the bundle only
   /// records `_imageRefs` so repeated backups stay small (§J5/J6/J8). Once the
   /// bundle is written, a retention-cleanup failure is swallowed so the new
   /// file is still returned.
   Future<File?> createBackup() async {
+    if (_capturing) return null;
+    _capturing = true;
     try {
       final appDir = await storage.getAppDir();
+      if (incremental && timeline != null) {
+        return await timeline!.capture(appDir, _clock(), retentionDays);
+      }
       final backupDir = await _getBackupDir();
       final bundle = <String, dynamic>{'_backupFormat': formatVersion};
 
@@ -320,6 +346,8 @@ class BackupEngine {
       return file;
     } catch (_) {
       return null;
+    } finally {
+      _capturing = false;
     }
   }
 
@@ -328,8 +356,8 @@ class BackupEngine {
   /// Returns: A future completing after the check (and possible backup).
   /// Side effects: May create a backup file and mutate `_lastAutoBackup`.
   /// Notes: Re-entrancy guarded; a corrupt (unparseable) bundle from today
-  /// does not count as today's backup, so an interrupted write is retried
-  /// (§J14/J15). The host owns the trigger cadence (§J21/H5).
+  /// does not count as today's backup. Failed creation also leaves the next
+  /// trigger eligible to retry (§J14/J15). The host owns the cadence (§J21/H5).
   Future<void> runAutoBackupIfNeeded() async {
     if (_autoBackupRunning) return;
     _autoBackupRunning = true;
@@ -363,8 +391,7 @@ class BackupEngine {
         return;
       }
 
-      await createBackup();
-      _lastAutoBackup = now;
+      if (await createBackup() != null) _lastAutoBackup = now;
     } finally {
       _autoBackupRunning = false;
     }
@@ -424,6 +451,21 @@ class BackupEngine {
         );
       }
     }
+    if (timeline != null) {
+      final points = await timeline!.list(await storage.getAppDir());
+      for (final point in points) {
+        files.add(
+          BackupInfo(
+            file: point.file,
+            date: point.date,
+            sizeBytes: point.size,
+            changedRecords: point.changes,
+            beforeRestore: point.beforeRestore,
+            corrupt: point.corrupt,
+          ),
+        );
+      }
+    }
     files.sort((a, b) => b.date.compareTo(a.date));
     return files;
   }
@@ -436,8 +478,10 @@ class BackupEngine {
   /// Notes: Returns an empty list for unparseable bundles (§J3/J13).
   Future<List<String>> getBackupModules(File file) async {
     try {
-      final raw = await file.readAsString();
-      final bundle = jsonDecode(raw) as Map<String, dynamic>;
+      final dir = await storage.getAppDir();
+      final bundle = timeline?.owns(dir, file) == true
+          ? await timeline!.bundle(dir, file)
+          : jsonDecode(await file.readAsString()) as Map<String, dynamic>;
       final result = modules.modules
           .where((module) => bundle.containsKey(module.fileName))
           .map((module) => module.moduleId)
@@ -549,127 +593,143 @@ class BackupEngine {
     // P1-20: Cancel and drain any in-flight sync on this directory before
     // toggling auto-sync or replacing files so an older background sync cannot
     // overwrite the restored data.
-    return SyncOperationCoordinator.forDirectory(appDir)
-        .runExclusiveAfterDraining(SyncOperationKind.backupRestore, () async {
-          var wrote = false;
-          var missingImages = 0;
+    return SyncOperationCoordinator.forDirectory(
+      appDir,
+    ).runExclusiveAfterDraining(SyncOperationKind.backupRestore, () async {
+      var wrote = false;
+      var missingImages = 0;
 
-          // I5: disable auto-sync before the first write; if even that fails
-          // the restore must not run with auto-sync possibly still enabled.
-          final bool hadAutoSync;
-          try {
-            final config = await _loadWebDavConfig();
-            hadAutoSync =
-                config != null && config.isConfigured && config.autoSync;
-            if (hadAutoSync) {
-              await _saveWebDavConfig(config.copyWith(autoSync: false));
-            }
-          } catch (_) {
-            return const RestoreResult(ok: false, wroteAnything: false);
+      // I5: disable auto-sync before the first write; if even that fails
+      // the restore must not run with auto-sync possibly still enabled.
+      final bool hadAutoSync;
+      try {
+        final config = await _loadWebDavConfig();
+        hadAutoSync = config != null && config.isConfigured && config.autoSync;
+        if (hadAutoSync) {
+          await _saveWebDavConfig(config.copyWith(autoSync: false));
+        }
+      } catch (_) {
+        return const RestoreResult(ok: false, wroteAnything: false);
+      }
+
+      RestoreResult result;
+      try {
+        final isPoint = timeline?.owns(appDir, file) == true;
+        final bundle = isPoint
+            ? await timeline!.bundle(appDir, file)
+            : jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+
+        // Validate every selected payload before writing any file.
+        final writes = <String, String>{};
+        for (final module in modules.modules) {
+          if (moduleKeys != null && !moduleKeys.contains(module.moduleId)) {
+            continue;
           }
+          if (!bundle.containsKey(module.fileName)) continue;
+          final content = bundle[module.fileName] as String;
+          module.validate(content);
+          writes[module.fileName] = content;
+        }
 
-          RestoreResult result;
-          try {
-            final raw = await file.readAsString();
+        if (isPoint && writes.isNotEmpty) {
+          // Keep the selected point even when it falls outside today's retention window.
+          for (final module in modules.modules) {
+            if (await File(p.join(appDir.path, module.fileName)).exists()) {
+              await timeline!.capture(appDir, _clock(), 0, beforeRestore: true);
+              break;
+            }
+          }
+        }
+        for (final entry in writes.entries) {
+          await atomicWriteString(
+            File(p.join(appDir.path, entry.key)),
+            entry.value,
+          );
+          wrote = true;
+        }
 
-            final bundle = jsonDecode(raw) as Map<String, dynamic>;
-
-            // Validate every selected payload before writing any file.
-            final writes = <String, String>{};
-            for (final module in modules.modules) {
-              if (moduleKeys != null &&
-                  !moduleKeys.contains(module.moduleId)) {
+        // Restore images: v2 blob references first, then legacy inline
+        // base64.
+        final restoreImages =
+            !syntheticImagesModule ||
+            moduleKeys == null ||
+            moduleKeys.contains(imagesModuleId);
+        if (restoreImages) {
+          final imagesDir = Directory(p.join(appDir.path, _imagesDirName));
+          if (!await imagesDir.exists()) {
+            await imagesDir.create(recursive: true);
+          }
+          final refs = bundle['_imageRefs'];
+          if (refs is Map<String, dynamic>) {
+            final blobDir = isPoint ? null : await _getBlobDir();
+            for (final e in refs.entries) {
+              final baseName = _safeImageBasename(e.key);
+              final blobName = e.value;
+              if (baseName == null || blobName is! String) continue;
+              final blobFile = isPoint
+                  ? timeline!.blob(appDir, blobName)
+                  : File(p.join(blobDir!.path, p.basename(blobName)));
+              if (!await blobFile.exists()) {
+                if (isPoint) {
+                  throw const FormatException('Missing archived image');
+                }
+                // Blob store incomplete (e.g. bundle copied without blobs);
+                // count it so the UI can warn instead of silently dropping.
+                missingImages += 1;
                 continue;
               }
-              if (!bundle.containsKey(module.fileName)) continue;
-              final content = bundle[module.fileName] as String;
-              module.validate(content);
-              writes[module.fileName] = content;
-            }
-
-            for (final entry in writes.entries) {
-              await atomicWriteString(
-                File(p.join(appDir.path, entry.key)),
-                entry.value,
+              final bytes = await blobFile.readAsBytes();
+              if (isPoint && sha256BytesHex(bytes) != blobName) {
+                throw const FormatException('Corrupt archived image');
+              }
+              await atomicWriteBytes(
+                File(p.join(imagesDir.path, baseName)),
+                bytes,
               );
               wrote = true;
             }
-
-            // Restore images: v2 blob references first, then legacy inline
-            // base64.
-            final restoreImages =
-                !syntheticImagesModule ||
-                moduleKeys == null ||
-                moduleKeys.contains(imagesModuleId);
-            if (restoreImages) {
-              final imagesDir = Directory(p.join(appDir.path, _imagesDirName));
-              if (!await imagesDir.exists()) {
-                await imagesDir.create(recursive: true);
-              }
-              final refs = bundle['_imageRefs'];
-              if (refs is Map<String, dynamic>) {
-                final blobDir = await _getBlobDir();
-                for (final e in refs.entries) {
-                  final baseName = _safeImageBasename(e.key);
-                  final blobName = e.value;
-                  if (baseName == null || blobName is! String) continue;
-                  final blobFile = File(
-                    p.join(blobDir.path, p.basename(blobName)),
-                  );
-                  if (!await blobFile.exists()) {
-                    // Blob store incomplete (e.g. bundle copied without blobs);
-                    // count it so the UI can warn instead of silently dropping.
-                    missingImages += 1;
-                    continue;
-                  }
-                  await atomicWriteBytes(
-                    File(p.join(imagesDir.path, baseName)),
-                    await blobFile.readAsBytes(),
-                  );
-                  wrote = true;
-                }
-              } else if (bundle.containsKey('_images')) {
-                final imagesMap = bundle['_images'] as Map<String, dynamic>;
-                for (final e in imagesMap.entries) {
-                  final baseName = _safeImageBasename(e.key);
-                  if (baseName == null || e.value is! String) continue;
-                  await atomicWriteBytes(
-                    File(p.join(imagesDir.path, baseName)),
-                    base64Decode(e.value as String),
-                  );
-                  wrote = true;
-                }
-              }
+          } else if (bundle.containsKey('_images')) {
+            final imagesMap = bundle['_images'] as Map<String, dynamic>;
+            for (final e in imagesMap.entries) {
+              final baseName = _safeImageBasename(e.key);
+              if (baseName == null || e.value is! String) continue;
+              await atomicWriteBytes(
+                File(p.join(imagesDir.path, baseName)),
+                base64Decode(e.value as String),
+              );
+              wrote = true;
             }
-
-            if (wrote) {
-              try {
-                await const SyncJournalStore().invalidateAfterLocalReplace(
-                  appDir,
-                  'backupRestore',
-                  _clock().toUtc(),
-                );
-              } catch (_) {}
-            }
-
-            result = RestoreResult(
-              ok: true,
-              wroteAnything: wrote,
-              missingImages: missingImages,
-            );
-          } catch (_) {
-            result = RestoreResult(
-              ok: false,
-              wroteAnything: wrote,
-              missingImages: missingImages,
-            );
           }
+        }
 
-          if (!result.ok && !result.wroteAnything && hadAutoSync) {
-            await _enableAutoSyncAfterUntouchedRestore();
-          }
-          return result;
-        });
+        if (wrote) {
+          try {
+            await const SyncJournalStore().invalidateAfterLocalReplace(
+              appDir,
+              'backupRestore',
+              _clock().toUtc(),
+            );
+          } catch (_) {}
+        }
+
+        result = RestoreResult(
+          ok: true,
+          wroteAnything: wrote,
+          missingImages: missingImages,
+        );
+      } catch (_) {
+        result = RestoreResult(
+          ok: false,
+          wroteAnything: wrote,
+          missingImages: missingImages,
+        );
+      }
+
+      if (!result.ok && !result.wroteAnything && hadAutoSync) {
+        await _enableAutoSyncAfterUntouchedRestore();
+      }
+      return result;
+    });
   }
 
   /// Purpose: Delete a specific backup.
@@ -679,6 +739,13 @@ class BackupEngine {
   /// remaining backup references.
   /// Notes: None.
   Future<void> deleteBackup(File file) async {
+    if (timeline != null) {
+      final dir = await storage.getAppDir();
+      if (timeline!.owns(dir, file)) {
+        await timeline!.delete(dir, file);
+        return;
+      }
+    }
     if (await file.exists()) {
       await file.delete();
     }

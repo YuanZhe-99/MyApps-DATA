@@ -22,6 +22,18 @@ This package is now the single source of truth for that logic. Each app keeps it
 UI, storage hub, and app-specific merge wrappers. Record concrete integrations and
 validation in each application's documentation.
 
+## Opt-in record storage
+
+`Replica` owns a local SQLite database on a worker isolate. A commit records the current
+values, a revision and its pending changes in one transaction. The database belongs to one
+application and one binding. It must reside on a local filesystem outside the legacy data
+directory. `ReplicaTimeline` stores independent checkpoints and deltas. `ReplicaSync` publishes
+immutable objects before a conditional update to `CURRENT.json` beneath the application's
+configured `remotePath/v2/`. Registration is create-only and happens last. Opening a replica
+does not start a migration, enable sync or change the existing file-based engines.
+`ModuleTimeline` also lets hosts with live JSON files make independent v3 backups without
+switching the live store. The device-local format switch defaults to off.
+
 ## The behavior contract
 
 Read [invariants.md](invariants.md) before doing any structural work here. It holds:
@@ -36,6 +48,9 @@ Read [invariants.md](invariants.md) before doing any structural work here. It ho
 For shared behavior and configurable policies, see [feature-matrix.md](feature-matrix.md).
 
 ## Package layout
+
+The settings and consent widgets use Flutter's standalone `material_ui` package.
+Supply its theme and localization delegates when embedding them.
 
 Common data-management settings presentation lives in `lib/src/settings/`.
 WebDAV connection fields, save/test controls, manual/force sync controls,

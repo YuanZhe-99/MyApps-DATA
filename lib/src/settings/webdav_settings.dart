@@ -1,4 +1,162 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../sync/auto_sync_scheduler.dart';
+
+/// A detached view of scheduler progress. No diagnostic strings or endpoints.
+typedef WebDavStatusSnapshot = ({
+  bool pending,
+  bool uncertain,
+  bool conflict,
+  bool failed,
+  int warnings,
+  DateTime? lastSuccess,
+  DateTime? nextRetry,
+});
+
+/// Purpose: Capture the current user-visible sync health without exposing credentials.
+/// Inputs: The scheduler owned by the application.
+/// Returns: An immutable view for a single build.
+/// Side effects: None.
+/// Notes: A transient fault must not hide earlier unresolved conflicts.
+WebDavStatusSnapshot webDavStatusOf(AutoSyncScheduler scheduler) => (
+  pending: scheduler.hasPendingLocalChanges,
+  uncertain: scheduler.hasUncertainWrites,
+  conflict:
+      scheduler.hasPendingConflicts ||
+      scheduler.hasUnresolvedPersistedConflicts,
+  failed: scheduler.lastError != null,
+  warnings: scheduler.lastWarnings.length,
+  lastSuccess: scheduler.lastSuccessAt,
+  nextRetry: scheduler.nextRetryAt,
+);
+
+/// Localized sync status, retaining the last successful time during failures.
+class MyAppsWebDavStatus extends StatelessWidget {
+  /// Purpose: Bind an immutable status with app-owned wording.
+  /// Inputs: Status, scheduling preference and labels.
+  /// Returns: A status panel.
+  /// Side effects: None.
+  /// Notes: No timers or network requests originate from this widget.
+  const MyAppsWebDavStatus({
+    super.key,
+    required this.status,
+    required this.automatic,
+    required this.pending,
+    required this.uncertain,
+    required this.conflict,
+    required this.failed,
+    required this.lastSuccess,
+    required this.retry,
+    required this.warnings,
+  });
+
+  final WebDavStatusSnapshot status;
+  final bool automatic;
+  final String pending, uncertain, conflict, failed, lastSuccess, retry;
+  final String Function(int count) warnings;
+
+  /// Purpose: Render the most actionable state first and format local times.
+  /// Inputs: Build context.
+  /// Returns: Status summary or an empty widget before the first attempt.
+  /// Side effects: None.
+  /// Notes: Pending work and incomplete transfers take precedence over prior success.
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final material = MaterialLocalizations.of(context);
+    String stamp(DateTime time) {
+      final local = time.toLocal();
+      return '${material.formatMediumDate(local)} · ${TimeOfDay.fromDateTime(local).format(context)}';
+    }
+
+    final issues = status.conflict || status.failed || status.uncertain;
+    final lines = [
+      if (status.conflict) conflict,
+      if (status.uncertain) uncertain,
+      if (status.failed && !status.conflict && !status.uncertain) failed,
+      if (status.pending) pending,
+      if (!issues && status.warnings > 0) warnings(status.warnings),
+      if (automatic &&
+          status.nextRetry != null &&
+          status.nextRetry!.isAfter(DateTime.now()))
+        '$retry · ${stamp(status.nextRetry!)}',
+      if (status.lastSuccess != null)
+        '$lastSuccess · ${stamp(status.lastSuccess!)}',
+    ];
+    if (lines.isEmpty) return const SizedBox.shrink();
+    final attention = status.pending || status.warnings > 0;
+    final ink = issues ? colors.onErrorContainer : colors.onSurface;
+    return Semantics(
+      liveRegion: true,
+      child: Card.filled(
+        margin: const EdgeInsets.only(bottom: 12),
+        color: issues ? colors.errorContainer : colors.surfaceContainerHigh,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                issues
+                    ? Icons.error_outline
+                    : attention
+                    ? Icons.cloud_queue_outlined
+                    : Icons.cloud_done_outlined,
+                color: issues ? ink : colors.primary,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      lines.first,
+                      style: theme.textTheme.titleSmall?.copyWith(color: ink),
+                    ),
+                    for (final detail in lines.skip(1))
+                      Padding(
+                        padding: const EdgeInsets.only(top: 5),
+                        child: Text(
+                          detail,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: ink,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Purpose: Fit paired controls to the actual pane and accessibility scale.
+/// Inputs: Two controls with the same relative priority.
+/// Returns: A full-width stack or equal-width row.
+/// Side effects: None.
+/// Notes: Keeps the button touch targets usable in narrow settings panes.
+Widget _pairedActions(Widget first, Widget second) => LayoutBuilder(
+  builder: (context, size) {
+    if (size.maxWidth < MediaQuery.textScalerOf(context).scale(14) * 25) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [first, const SizedBox(height: 8), second],
+      );
+    }
+    return Row(
+      children: [
+        Expanded(child: first),
+        const SizedBox(width: 12),
+        Expanded(child: second),
+      ],
+    );
+  },
+);
 
 /// Common sync actions; callers own confirmation, conflict resolution and effects.
 class MyAppsWebDavSyncActions extends StatelessWidget {
@@ -45,24 +203,17 @@ class MyAppsWebDavSyncActions extends StatelessWidget {
         label: Text(syncing ? syncingLabel : syncLabel),
       ),
       const SizedBox(height: 12),
-      Row(
-        children: [
-          Expanded(
-            child: OutlinedButton.icon(
-              onPressed: syncing ? null : onUpload,
-              icon: const Icon(Icons.upload, size: 18),
-              label: Text(uploadLabel),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: OutlinedButton.icon(
-              onPressed: syncing ? null : onDownload,
-              icon: const Icon(Icons.download, size: 18),
-              label: Text(downloadLabel),
-            ),
-          ),
-        ],
+      _pairedActions(
+        OutlinedButton.icon(
+          onPressed: syncing ? null : onUpload,
+          icon: const Icon(Icons.upload, size: 18),
+          label: Text(uploadLabel),
+        ),
+        OutlinedButton.icon(
+          onPressed: syncing ? null : onDownload,
+          icon: const Icon(Icons.download, size: 18),
+          label: Text(downloadLabel),
+        ),
       ),
     ],
   );
@@ -117,28 +268,21 @@ class MyAppsWebDavConnectionActions extends StatelessWidget {
   });
 
   /// Purpose: Render save/test actions and busy indication.
-  /// Inputs: context. Returns: Equal-width action row.
+  /// Inputs: context. Returns: A responsive pair of controls.
   /// Side effects: Invokes supplied callbacks. Notes: Disables testing while busy.
   @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      Expanded(
-        child: FilledButton(onPressed: onSave, child: Text(saveLabel)),
-      ),
-      const SizedBox(width: 12),
-      Expanded(
-        child: OutlinedButton(
-          onPressed: testing ? null : onTest,
-          child: testing
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : Text(testLabel),
-        ),
-      ),
-    ],
+  Widget build(BuildContext context) => _pairedActions(
+    FilledButton(onPressed: onSave, child: Text(saveLabel)),
+    OutlinedButton(
+      onPressed: testing ? null : onTest,
+      child: testing
+          ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : Text(testLabel),
+    ),
   );
 }
 

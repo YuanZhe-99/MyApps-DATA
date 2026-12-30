@@ -1,5 +1,7 @@
 # lib/src/backup/backup_engine.dart
 
+接入 [ModuleTimeline](../replica/module_timeline.md) 后，`incrementalBackupEnabled` 决定新手动及每日备份是否使用 v3，默认关闭。`BackupInfo.changedRecords` 区分恢复点与旧备份包。两种格式均可列出和恢复。在用恢复点覆盖现有模块前，引擎会校验来源并在不触发过期清理的情况下创建保护点。每种格式独立管理保留策略和资源。
+
 泛型本地备份引擎（P2.7），从三个应用的 `backup_service.dart` 实现（feature-matrix §J）调和而成。备份格式 v2 捆绑存储逐模块的原始 JSON 字符串，外加一个 `_imageRefs` 映射，指向内容寻址的 `backups/blobs/<sha256><ext>` 存储，带引用计数 GC；带内联 base64 `_images` 的旧 v1 捆绑仍可恢复。
 
 ## 声明
@@ -57,7 +59,7 @@
 
 ## 自动备份
 
-`runAutoBackupIfNeeded` 有可重入守卫、每次调用重新加载设置，并且每个日历日最多创建一个备份。"今天已备份"检查扫描捆绑文件名并忽略损坏捆绑，因此被中断的写入会被重试（J14/J15）。不持久化 `lastBackupAt` 键（L3）。触发节奏由宿主拥有，通过调度器钩子或其他应用服务提供。
+`runAutoBackupIfNeeded` 有可重入守卫、每次调用重新加载设置，并且每个日历日最多创建一个备份。检查当天的备份时忽略损坏的捆绑。若 `createBackup()` 返回 null，同一进程当天的下次触发仍会重试（J14/J15）。不持久化 `lastBackupAt` 键（L3）。触发节奏由宿主拥有，通过调度器钩子或其他应用服务提供。
 
 ## 1.2.0 同步协调
 

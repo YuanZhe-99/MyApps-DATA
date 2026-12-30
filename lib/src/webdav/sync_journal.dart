@@ -149,7 +149,8 @@ enum SyncModulePhase {
 /// Returns: 64-character hex digest.
 /// Side effects: None.
 /// Notes: Used for journal reconciliation and snapshot comparison.
-String sha256Hex(String content) => sha256.convert(utf8.encode(content)).toString();
+String sha256Hex(String content) =>
+    sha256.convert(utf8.encode(content)).toString();
 
 /// Purpose: Compute lowercase hexadecimal SHA-256 of raw [bytes].
 /// Inputs: [bytes].
@@ -920,6 +921,8 @@ class SyncJournalStore {
   static const _endpointsDirName = 'endpoints';
   static const _stagingDirName = 'staging';
   static const _prettyJson = JsonEncoder.withIndent('  ');
+  // The engine and scheduler have independent store instances in the same isolate.
+  static final _stateWrites = AtomicWriteQueue();
 
   /// Maximum number of lines retained in `.sync_base/sync_diag.jsonl`.
   final int maxDiagnosticEntries;
@@ -942,7 +945,9 @@ class SyncJournalStore {
   /// Notes: None.
   Future<SyncJournalEntry?> readJournal(Directory appDir) async {
     try {
-      final file = File(p.join(appDir.path, _syncBaseDirName, _journalFileName));
+      final file = File(
+        p.join(appDir.path, _syncBaseDirName, _journalFileName),
+      );
       if (!await file.exists()) return null;
       final decoded = jsonDecode(await file.readAsString());
       if (decoded is! Map<String, dynamic>) return null;
@@ -997,10 +1002,7 @@ class SyncJournalStore {
     if (!await stagingDir.exists()) {
       await stagingDir.create(recursive: true);
     }
-    await atomicWriteString(
-      File(p.join(stagingDir.path, stagedName)),
-      content,
-    );
+    await atomicWriteString(File(p.join(stagingDir.path, stagedName)), content);
     return stagedName;
   }
 
@@ -1012,7 +1014,12 @@ class SyncJournalStore {
   Future<String?> readStagedPayload(Directory appDir, String stagedName) async {
     try {
       final file = File(
-        p.join(appDir.path, _syncBaseDirName, _stagingDirName, p.basename(stagedName)),
+        p.join(
+          appDir.path,
+          _syncBaseDirName,
+          _stagingDirName,
+          p.basename(stagedName),
+        ),
       );
       if (!await file.exists()) return null;
       return await file.readAsString();
@@ -1110,14 +1117,39 @@ class SyncJournalStore {
   /// Inputs: [appDir], [state].
   /// Returns: A future completing after write.
   /// Side effects: Atomically replaces `.sync_base/sync_state.json`.
-  /// Notes: None.
-  Future<void> writeState(Directory appDir, PersistedSyncState state) async {
-    final dir = await _baseDir(appDir);
-    await atomicWriteString(
-      File(p.join(dir.path, _stateFileName)),
-      _prettyJson.convert(state.toJson()),
-    );
-  }
+  /// Notes: A long sync must not rewind generations saved while it was running.
+  Future<void> writeState(Directory appDir, PersistedSyncState state) =>
+      updateState(
+        appDir,
+        (latest) => state.copyWith(
+          dirtyGeneration: latest.dirtyGeneration > state.dirtyGeneration
+              ? latest.dirtyGeneration
+              : state.dirtyGeneration,
+          completedGeneration:
+              latest.completedGeneration > state.completedGeneration
+              ? latest.completedGeneration
+              : state.completedGeneration,
+        ),
+      );
+
+  /// Purpose: Serialize scheduler and engine read-modify-write operations.
+  /// Inputs: Storage root and a pure update of the latest persisted state.
+  /// Returns: Completion after the atomic replacement, if needed.
+  /// Side effects: Writes only when the serialized state changes.
+  /// Notes: The queue covers the read as well as the replacement.
+  Future<void> updateState(
+    Directory appDir,
+    PersistedSyncState Function(PersistedSyncState) update,
+  ) => _stateWrites.enqueue(() async {
+    final current = await readState(appDir);
+    final content = _prettyJson.convert(update(current).toJson());
+    final file = File(p.join(appDir.path, _syncBaseDirName, _stateFileName));
+    if (content == _prettyJson.convert(current.toJson()) &&
+        await file.exists()) {
+      return;
+    }
+    await atomicWriteString(file, content);
+  });
 
   /// Purpose: Read the active WebDAV endpoint identity if recorded.
   /// Inputs: [appDir].
@@ -1159,7 +1191,10 @@ class SyncJournalStore {
     final current = await readEndpointIdentity(appDir);
 
     if (current == null) {
-      await atomicWriteString(identityFile, _prettyJson.convert(target.toJson()));
+      await atomicWriteString(
+        identityFile,
+        _prettyJson.convert(target.toJson()),
+      );
       return (switched: false, previous: null);
     }
     if (current == target) {

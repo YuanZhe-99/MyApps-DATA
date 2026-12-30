@@ -135,6 +135,152 @@ void main() {
     }
   });
 
+  group('opt-in file timeline', () {
+    late BackupEngine service;
+    setUp(() {
+      final modules = ModuleRegistry([
+        DataModule(
+          fileName: 'a_data.json',
+          moduleId: 'a',
+          validate: (raw) => jsonDecode(raw),
+          referencedImages: (_) => {'cover.svg'},
+          merge:
+              ({
+                required localJson,
+                required remoteJson,
+                required baseJson,
+                required autoResolve,
+              }) => throw UnimplementedError(),
+        ),
+        _module('b_data.json', 'b'),
+      ]);
+      service = BackupEngine(
+        storage: storage,
+        modules: modules,
+        defaultRemotePath: '/App',
+        clock: clock.call,
+        timeline: ModuleTimeline(
+          'app',
+          ReplicaMigration(modules, const {
+            'a': {
+              'records': ['id'],
+            },
+            'b': {},
+          }),
+        ),
+      );
+    });
+
+    Future<void> save(int value) async {
+      await writeData('a_data.json', {
+        'records': [
+          {'id': 'x', 'n': value},
+          {'id': 'y', 'n': 8},
+        ],
+      });
+      clock.now = clock.now.add(const Duration(seconds: 1));
+    }
+
+    test(
+      'mixed history, deduplicated points, shared dependencies and safe restore',
+      () async {
+        await save(1);
+        await writeData('b_data.json', {'untouched': 1});
+        await writeImage('cover.svg', [1, 2, 3]);
+        await writeImage('orphan.svg', [9]);
+        final full = (await service.createBackup())!;
+        service.incremental = true;
+        await service.saveSettings();
+        expect(storage.config['incrementalBackupEnabled'], true);
+        final initial = (await service.createBackup())!;
+        expect((await service.createBackup())!.path, initial.path);
+        await save(2);
+        final middle = (await service.createBackup())!;
+        await save(3);
+        final latest = (await service.createBackup())!;
+        expect((await service.listBackups()).first.changedRecords, 1);
+        expect(await service.getBackupModules(latest), ['a', 'b']);
+        await service.deleteBackup(middle);
+        await service.deleteBackup(initial);
+        expect(await full.exists(), isTrue);
+        expect((await service.listBackups()), hasLength(2));
+        await save(4);
+        await writeData('b_data.json', {'untouched': 7});
+        await writeImage('cover.svg', [6]);
+        await writeWebDavConfig();
+        service.incremental = false;
+        final restored = await service.restoreBackup(latest, moduleKeys: {'a'});
+        expect(restored.ok, isTrue);
+        expect(readAutoSync(), isFalse);
+        expect(
+          jsonDecode(
+            await File(p.join(directory.path, 'a_data.json')).readAsString(),
+          )['records'][0]['n'],
+          3,
+        );
+        expect(
+          jsonDecode(
+            await File(p.join(directory.path, 'b_data.json')).readAsString(),
+          ),
+          {'untouched': 7},
+        );
+        expect(
+          await File(
+            p.join(directory.path, 'images', 'cover.svg'),
+          ).readAsBytes(),
+          [1, 2, 3],
+        );
+        final folder = Directory(
+          p.join(directory.path, 'backups', 'timeline-v3', 'blobs'),
+        );
+        expect(folder.listSync(), hasLength(2));
+        final protection = (await service.listBackups()).firstWhere(
+          (item) =>
+              item.changedRecords != null && item.file.path != latest.path,
+        );
+        await service.deleteBackup(latest);
+        expect(folder.listSync(), hasLength(1));
+        expect(await service.getBackupModules(protection.file), ['a', 'b']);
+        expect(protection.beforeRestore, isTrue);
+        await service.deleteBackup(protection.file);
+        expect(folder.listSync(), isEmpty);
+        expect(blobs(), hasLength(2));
+      },
+    );
+
+    test(
+      'expired manifests leave retained points restorable and missing images fail closed',
+      () async {
+        await save(1);
+        await writeImage('cover.svg', [1, 2]);
+        service.incremental = true;
+        service.retentionDays = 1;
+        final old = (await service.createBackup())!;
+        clock.now = clock.now.add(const Duration(days: 2));
+        await save(2);
+        final latest = (await service.createBackup())!;
+        expect(await old.exists(), isFalse);
+        expect(await service.getBackupModules(latest), ['a']);
+        await save(3);
+        await writeWebDavConfig();
+        final dir = Directory(
+          p.join(directory.path, 'backups', 'timeline-v3', 'blobs'),
+        );
+        await dir.listSync().single.delete();
+        final result = await service.restoreBackup(latest);
+        expect(result.ok, isFalse);
+        expect(result.wroteAnything, isFalse);
+        expect(readAutoSync(), isTrue);
+        expect(
+          jsonDecode(
+            await File(p.join(directory.path, 'a_data.json')).readAsString(),
+          )['records'][0]['n'],
+          3,
+        );
+      },
+    );
+  });
+
   group('createBackup', () {
     test(
       'writes v2 bundle with module strings and no createdAt/modules',
@@ -733,6 +879,21 @@ void main() {
   });
 
   group('runAutoBackupIfNeeded', () {
+    test(
+      'a failed creation can retry on the same day without restarting',
+      () async {
+        storage.config['autoBackupEnabled'] = true;
+        final instance = engine();
+        final file = File(p.join(directory.path, 'a_data.json'));
+        await file.writeAsBytes([0xff]);
+        await instance.runAutoBackupIfNeeded();
+        expect(bundles(), isEmpty);
+        await writeData('a_data.json', {'items': 1});
+        await instance.runAutoBackupIfNeeded();
+        expect(bundles(), hasLength(1));
+      },
+    );
+
     test('does nothing when disabled', () async {
       await writeData('a_data.json', {'items': 1});
       storage.config['autoBackupEnabled'] = false;

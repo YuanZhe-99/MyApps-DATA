@@ -6,7 +6,7 @@
 |---|---|
 | `DataSettingsAction` | Identify sync, backup, export, import and storage actions |
 | `MyAppsDataSettingsTile` constructor/build | Render action icon, title, status, selection and navigation affordance |
-| `MyAppsBackupSettings` constructor/build | Render daily backup switch and full-width retention dropdown |
+| `MyAppsBackupSettings` constructor/build | Render the daily switch, optional incremental format preference and retention dropdown |
 
 Applications provide localized labels, values, routes and persistence callbacks.
 Builds do not call engines or write settings. User actions invoke supplied callbacks.

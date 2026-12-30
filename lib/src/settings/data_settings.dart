@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Common data-management navigation and action presentation.
 enum DataSettingsAction { sync, backup, export, import, storage }
@@ -55,6 +55,10 @@ class MyAppsBackupSettings extends StatelessWidget {
   final String autoBackupDescription;
   final bool autoBackup;
   final ValueChanged<bool>? onAutoBackupChanged;
+  final String? incrementalTitle;
+  final String? incrementalDescription;
+  final bool incremental;
+  final ValueChanged<bool>? onIncrementalChanged;
   final String retentionTitle;
   final int retentionDays;
   final List<int> retentionOptions;
@@ -71,6 +75,10 @@ class MyAppsBackupSettings extends StatelessWidget {
     required this.autoBackupDescription,
     required this.autoBackup,
     required this.onAutoBackupChanged,
+    this.incrementalTitle,
+    this.incrementalDescription,
+    this.incremental = false,
+    this.onIncrementalChanged,
     required this.retentionTitle,
     required this.retentionDays,
     required this.retentionOptions,
@@ -92,6 +100,16 @@ class MyAppsBackupSettings extends StatelessWidget {
         value: autoBackup,
         onChanged: onAutoBackupChanged,
       ),
+      if (incrementalTitle != null)
+        SwitchListTile(
+          secondary: const Icon(Icons.history),
+          title: Text(incrementalTitle!),
+          subtitle: incrementalDescription == null
+              ? null
+              : Text(incrementalDescription!),
+          value: incremental,
+          onChanged: onIncrementalChanged,
+        ),
       ListTile(
         leading: const Icon(Icons.auto_delete_outlined),
         title: Text(retentionTitle),

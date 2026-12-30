@@ -1,5 +1,7 @@
 # lib/src/backup/backup_engine.dart
 
+With a [ModuleTimeline](../replica/module_timeline.md), `incrementalBackupEnabled` selects v3 for new manual and daily backups. It defaults to false. `BackupInfo.changedRecords` distinguishes points from legacy bundles. Both formats remain visible and restorable. Before restoring a point over existing modules, the engine verifies the source and captures a protection point with expiration disabled. Each format has its own retention and resource store.
+
 Generic local backup engine (P2.7), reconciled from the three apps' `backup_service.dart`
 implementations (feature-matrix §J). Backup format v2 bundles store per-module raw JSON strings
 plus an `_imageRefs` map pointing at a content-addressed `backups/blobs/<sha256><ext>` store with
@@ -82,7 +84,8 @@ every other outcome it stays off. The post-restore force-upload offer remains ap
 
 `runAutoBackupIfNeeded` is re-entrancy guarded, reloads settings each call, and creates at most
 one backup per calendar day. The "already backed up today" check scans bundle filenames and
-ignores corrupt bundles, so an interrupted write is retried (J14/J15). No `lastBackupAt` key is
+ignores corrupt bundles. If `createBackup()` returns null, the next trigger retries even in the
+same process on the same day (J14/J15). No `lastBackupAt` key is
 persisted (L3). The host owns the trigger cadence, through a scheduler hook or
 another application service.
 

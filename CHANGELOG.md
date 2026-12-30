@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0 - 2026-12-29
+
+- Add opt-in local incremental backups, shared recovery points, date grouping, format filters and protection before restore. Keep legacy bundles and image storage readable.
+- Preserve scheduler progress across restarts, serialize state updates and honor server retry delays. Retry failed daily backups on the next trigger.
+- Add separate SQLite record, migration and conditional WebDAV APIs for explicitly selected candidates. Existing file synchronization keeps its original remote paths and lock semantics.
+- Move settings and privacy controls to `material_ui` and adapt action layouts to narrow panes and large text.
+
 ## 1.2.0 - 2026-12-13
 
 Auto-sync stability, crash recovery, conflict safety, and transport hardening (inspired by

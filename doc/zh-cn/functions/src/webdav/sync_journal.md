@@ -4,12 +4,15 @@
 
 ## 声明
 
-本文件记录了 45 个声明，涵盖：
+本文件记录了 46 个声明，涵盖：
 
 - 枚举：`SyncErrorCategory`、`SyncHealthState`、`SyncModulePhase`。
 - 摘要辅助函数：`sha256Hex`、`sha256BytesHex`。
 - 值类型：`SyncEndpointIdentity`、`SyncModuleCheckpoint`、`SyncJournalEntry`、`PersistedPendingConflict`、`PersistedSyncState`、`SyncDiagnosticEvent`。
-- 存储器：`SyncJournalStore`（`readJournal`、`writeJournal`、`clearJournal`、`writeStagedPayload`、`readStagedPayload`、`clearStaging`、`readPendingConflicts`、`writePendingConflicts`、`readState`、`writeState`、`readEndpointIdentity`、`ensureEndpointNamespace`、`invalidateAfterLocalReplace`、`appendDiagnostic`、`readDiagnostics`）。
+- 存储器：`SyncJournalStore`（`readJournal`、`writeJournal`、`clearJournal`、`writeStagedPayload`、`readStagedPayload`、`clearStaging`、`readPendingConflicts`、`writePendingConflicts`、`readState`、`writeState`、`updateState`、`readEndpointIdentity`、`ensureEndpointNamespace`、`invalidateAfterLocalReplace`、`appendDiagnostic`、`readDiagnostics`）。
+
+`updateState` 在同一 isolate 的不同存储实例之间串行执行读取和替换。调度器只更新自己的字段。
+若引擎请求开始后又发生本机编辑，`writeState` 会保留较新的代次计数。
 
 ## 磁盘布局（`.sync_base/`）
 

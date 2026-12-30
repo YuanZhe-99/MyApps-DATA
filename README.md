@@ -5,6 +5,11 @@ Applications integrate it through module descriptors and storage adapters, retai
 their own models, data, UI and domain policies. Document concrete integrations in
 the corresponding application repository.
 
+The [record engine](doc/en-us/functions/src/replica/replica.md) supports opt-in local SQLite
+transactions, independent incremental archives and conditional WebDAV publication below the
+configured application root. The [file-backed timeline](doc/en-us/functions/src/replica/module_timeline.md)
+can be enabled independently while existing file synchronization remains active.
+
 The package provides shared sync-progress and wake-lock helpers, JSON preservation, generic record
 merging, atomic file replacement with optional serialized write queues, the WebDAV transport client
 and generic sync engine (ordered app modules, upload-lock lifecycle, base snapshots, conflict

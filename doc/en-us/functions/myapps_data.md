@@ -1,5 +1,9 @@
 # lib/myapps_data.dart
 
+Import [record storage](src/replica/replica.md), [migration](src/replica/migration.md),
+[incremental archives](src/replica/timeline.md) and [conditional publication](src/replica/sync.md)
+through this same public library.
+
 This is the package's public barrel file. P2.1-P2.10 export sync progress, foreground wake-lock,
 JSON preservation, generic merge, atomic I/O, WebDAV client, module-registry, storage-adapter,
 sync-engine, backup-engine, ZIP-transfer, and auto-sync-scheduler APIs (see

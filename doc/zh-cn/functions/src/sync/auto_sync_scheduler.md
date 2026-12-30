@@ -18,6 +18,7 @@
 | `AutoSyncScheduler.lastFailureAt` | getter | A | 最近一次失败同步的时间。 |
 | `AutoSyncScheduler.lastError` | getter | A | 最近一次同步错误消息。 |
 | `AutoSyncScheduler.hasPendingConflicts` | getter | A | 是否有冲突等待手动解决。 |
+| `AutoSyncScheduler.hasUncertainWrites` | getter | A | 是否有上传变更需在下次同步时核实。 |
 | `AutoSyncScheduler.addOnLocalDataChanged` | 方法 | A | 注册一个 UI 重载回调。 |
 | `AutoSyncScheduler.removeOnLocalDataChanged` | 方法 | A | 注销一个 UI 重载回调。 |
 | `AutoSyncScheduler.addOnStatusChanged` | 方法 | A | 注册一个状态变更回调。 |
@@ -52,6 +53,9 @@
 应用通过 `onPeriodicTick` 和 `onResume` 提供备份、提醒或其他领域操作。其他服务负责该操作时可不设置钩子。`consumeLocalDataChanged` 接到 `WebDavSyncEngine.consumeLocalDataChanged` 上，使 `_trySync` 和 `notifyLocalDataChangedIfNeeded` 恰好在引擎写入本地数据或下载图像时重载打开的页面。
 
 ## 1.2.0 稳定性增强
+
+可选的 `localChanges` 流在本地修订提交后唤醒调度器。`minimumInterval` 限制连续请求频率。
+首次同步等待启动状态恢复。服务器的 `Retry-After` 优先于前台恢复、网络重连、防抖及随机退避调整。
 
 - 脏代数调度：`dirtyGeneration` / `completedGeneration` / `hasPendingLocalChanges` 保证同步执行期间到达的新保存会在完成后安排一次合并的后续同步，而在 `runSync()` 开始前到达的多次触发仍合并为一次运行。
 - 有界防抖上限：`maxDebounceWait`（默认 3 分钟）避免持续高频写入导致同步无限饥饿。

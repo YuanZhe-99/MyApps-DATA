@@ -106,7 +106,7 @@ class AutoSyncScheduler with WidgetsBindingObserver {
   /// Purpose: Create an auto-sync scheduler.
   /// Inputs: Required [isAutoSyncActive] and [runSync]; optional
   /// [consumeLocalDataChanged], [onPeriodicTick], [onResume], [onCancelSync],
-  /// [storage], [journalStore], [connectivityStream], timing knobs
+  /// [storage], [journalStore], [connectivityStream], [localChanges], [minimumInterval], timing knobs
   /// ([debounceDuration], [maxDebounceWait], [periodicInterval],
   /// [connectivityDebounce], [retryBackoffSteps]), [enableRetryBackoff],
   /// [flushOnBackground], [random], and [clock].
@@ -125,6 +125,8 @@ class AutoSyncScheduler with WidgetsBindingObserver {
     this.storage,
     this.journalStore = const SyncJournalStore(),
     this.connectivityStream,
+    this.localChanges,
+    this.minimumInterval = Duration.zero,
     this.debounceDuration = const Duration(seconds: 30),
     this.maxDebounceWait = const Duration(minutes: 3),
     this.periodicInterval = const Duration(minutes: 15),
@@ -197,6 +199,16 @@ class AutoSyncScheduler with WidgetsBindingObserver {
   /// Optional connectivity stream emitting `true` when network returns.
   final Stream<bool>? connectivityStream;
 
+  /// Local commit notifications. Remote imports never enter this stream.
+  final Stream<int>? localChanges;
+
+  /// Minimum interval between automatic network attempts, including resume.
+  final Duration minimumInterval;
+  StreamSubscription<int>? _saveSub;
+  DateTime? _lastAttempt;
+  DateTime? _serverDeadline;
+  Timer? _cooldown;
+
   final DateTime Function() _clock;
   final Random? _random;
 
@@ -207,6 +219,7 @@ class AutoSyncScheduler with WidgetsBindingObserver {
   StreamSubscription<bool>? _connectivitySub;
 
   bool _syncing = false;
+  Future<void>? _hydrating;
   bool _started = false;
   int _runEpoch = 0;
   int _dirtyGeneration = 0;
@@ -273,6 +286,13 @@ class AutoSyncScheduler with WidgetsBindingObserver {
   /// Whether local saves occurred that have not yet been confirmed synced.
   bool get hasPendingLocalChanges => _dirtyGeneration > _completedGeneration;
 
+  /// Purpose: Expose an outstanding remote acknowledgement to status views.
+  /// Inputs: None.
+  /// Returns: True until the engine reconciles an uncertain write.
+  /// Side effects: None.
+  /// Notes: Independent of the last successful sync timestamp.
+  bool get hasUncertainWrites => _hasUncertainWrites;
+
   /// Current dirty generation counter (incremented on local saves).
   int get dirtyGeneration => _dirtyGeneration;
 
@@ -326,12 +346,17 @@ class AutoSyncScheduler with WidgetsBindingObserver {
   Future<void> restorePersistedState() async {
     final adapter = storage;
     if (adapter == null) return;
+    final initialGeneration = _dirtyGeneration;
+    final epoch = _runEpoch;
     try {
       final appDir = await adapter.getAppDir();
       final state = await journalStore.readState(appDir);
-      final persistedConflicts = await journalStore.readPendingConflicts(appDir);
-      if (state.dirtyGeneration > _dirtyGeneration) {
-        _dirtyGeneration = state.dirtyGeneration;
+      final persistedConflicts = await journalStore.readPendingConflicts(
+        appDir,
+      );
+      if (epoch != _runEpoch) return;
+      if (state.dirtyGeneration > initialGeneration) {
+        _dirtyGeneration += state.dirtyGeneration - initialGeneration;
       }
       if (state.completedGeneration > _completedGeneration) {
         _completedGeneration = state.completedGeneration;
@@ -341,6 +366,9 @@ class AutoSyncScheduler with WidgetsBindingObserver {
       _lastImageSyncAt ??= state.lastImageSyncAt;
       _lastSuccessAt ??= state.lastDataSyncAt;
       _lastFailureAt ??= state.lastFailureAt;
+      if (state.nextRetryAt?.isAfter(_clock()) ?? false) {
+        _nextRetryAt = _serverDeadline = state.nextRetryAt;
+      }
       _lastError ??= state.lastError;
       if (_lastErrorCategory == SyncErrorCategory.none) {
         _lastErrorCategory = state.lastErrorCategory;
@@ -419,7 +447,8 @@ class AutoSyncScheduler with WidgetsBindingObserver {
     if (_started) return;
     _started = true;
     WidgetsBinding.instance.addObserver(this);
-    unawaited(restorePersistedState());
+    if (storage != null) _hydrating = restorePersistedState();
+    _saveSub = localChanges?.listen((_) => notifySaved());
     _requestSyncNow();
     _periodic = Timer.periodic(periodicInterval, (_) {
       _requestSyncNow();
@@ -446,6 +475,10 @@ class AutoSyncScheduler with WidgetsBindingObserver {
   /// schedule follow-up runs after [stop] returns.
   void stop() {
     _runEpoch++;
+    _cooldown?.cancel();
+    _cooldown = null;
+    unawaited(_saveSub?.cancel());
+    _saveSub = null;
     _debounce?.cancel();
     _debounce = null;
     _periodic?.cancel();
@@ -477,6 +510,7 @@ class AutoSyncScheduler with WidgetsBindingObserver {
   void notifySaved() {
     if (!_started) return;
     final now = _clock();
+    final wasPending = hasPendingLocalChanges;
     _dirtyGeneration++;
     _firstDirtyAt ??= now;
     if (!_syncing &&
@@ -485,6 +519,7 @@ class AutoSyncScheduler with WidgetsBindingObserver {
       _healthState = SyncHealthState.pendingChanges;
     }
     unawaited(_persistDirtyState());
+    if (!wasPending) _notifyStatusChanged();
 
     var delay = debounceDuration;
     final maxWait = maxDebounceWait;
@@ -639,8 +674,33 @@ class AutoSyncScheduler with WidgetsBindingObserver {
     var capturedRunGen = _dirtyGeneration;
     var succeeded = false;
     try {
+      if (_hydrating != null) await _hydrating;
+      if (epoch != _runEpoch) return;
+      final now = _clock();
+      var earliest = _lastAttempt?.add(minimumInterval);
+      if (_serverDeadline != null &&
+          (earliest == null || _serverDeadline!.isAfter(earliest))) {
+        earliest = _serverDeadline;
+      }
+      if (earliest != null && earliest.isAfter(now)) {
+        if (_serverDeadline?.isAfter(now) ?? false) {
+          _nextRetryAt = _serverDeadline;
+        }
+        _cooldown?.cancel();
+        _cooldown = Timer(earliest.difference(now), () {
+          if (_started && epoch == _runEpoch) unawaited(_trySync());
+        });
+        return;
+      }
+      _cooldown?.cancel();
+      _cooldown = null;
+      if (_serverDeadline != null) {
+        _serverDeadline = null;
+        _nextRetryAt = null;
+      }
       if (!await isAutoSyncActive()) return;
       if (epoch != _runEpoch) return;
+      _lastAttempt = _clock();
 
       // Snapshot generation right as `runSync` begins so triggers that arrived
       // while `isAutoSyncActive()` was pending fold into this single run,
@@ -731,10 +791,7 @@ class AutoSyncScheduler with WidgetsBindingObserver {
     } else {
       _hasUnresolvedPersistedConflicts = false;
       _consecutiveRetryableFailures = 0;
-      _recordSuccess(
-        runGeneration: runGeneration,
-        warnings: result.warnings,
-      );
+      _recordSuccess(runGeneration: runGeneration, warnings: result.warnings);
     }
   }
 
@@ -768,6 +825,7 @@ class AutoSyncScheduler with WidgetsBindingObserver {
     _retryTimer = null;
     _nextRetryAt = null;
     _lastSuccessAt = now;
+    _serverDeadline = null;
     _lastConnectedAt = now;
     _lastDataSyncAt = now;
     if (warnings.isEmpty) {
@@ -817,6 +875,7 @@ class AutoSyncScheduler with WidgetsBindingObserver {
     if (scheduleRetry && !conflicts && _started && _isRetryable(category)) {
       final delay = _computeBackoffDelay(retryAfter);
       _nextRetryAt = now.add(delay);
+      if (retryAfter != null) _serverDeadline = now.add(retryAfter);
       final retryEpoch = _runEpoch;
       _retryTimer = Timer(delay, () {
         _retryTimer = null;
@@ -872,7 +931,10 @@ class AutoSyncScheduler with WidgetsBindingObserver {
       // +/- 15% jitter to spread multi-device retry storms.
       final jitterMs = ((rng.nextDouble() * 0.30) - 0.15) * base.inMilliseconds;
       final adjusted = (base.inMilliseconds + jitterMs).round();
-      return Duration(milliseconds: adjusted.clamp(100, 3600000));
+      final jittered = Duration(milliseconds: adjusted.clamp(100, 3600000));
+      return retryAfter != null && retryAfter > jittered
+          ? retryAfter
+          : jittered;
     }
     return base;
   }
@@ -915,18 +977,21 @@ class AutoSyncScheduler with WidgetsBindingObserver {
   /// Inputs: None.
   /// Returns: A future completing after best-effort persistence.
   /// Side effects: Writes `.sync_base/sync_state.json`.
-  /// Notes: Errors are swallowed so persistence cannot disrupt scheduling.
+  /// Notes: Waits for startup hydration and merges into the latest engine state.
   Future<void> _persistDirtyState() async {
     final adapter = storage;
     if (adapter == null) return;
     try {
+      if (_hydrating != null) await _hydrating;
       final appDir = await adapter.getAppDir();
-      final existing = await journalStore.readState(appDir);
-      await journalStore.writeState(
+      await journalStore.updateState(
         appDir,
-        existing.copyWith(
-          dirtyGeneration: _dirtyGeneration,
-          completedGeneration: _completedGeneration,
+        (existing) => existing.copyWith(
+          dirtyGeneration: max(existing.dirtyGeneration, _dirtyGeneration),
+          completedGeneration: max(
+            existing.completedGeneration,
+            _completedGeneration,
+          ),
           lastConnectedAt: _lastConnectedAt?.toUtc(),
           lastDataSyncAt: _lastDataSyncAt?.toUtc(),
           lastImageSyncAt: _lastImageSyncAt?.toUtc(),
@@ -934,8 +999,8 @@ class AutoSyncScheduler with WidgetsBindingObserver {
           lastError: _lastError,
           clearLastError: _lastError == null,
           lastErrorCategory: _lastErrorCategory,
-          nextRetryAt: _nextRetryAt?.toUtc(),
-          clearNextRetryAt: _nextRetryAt == null,
+          nextRetryAt: (_nextRetryAt ?? _serverDeadline)?.toUtc(),
+          clearNextRetryAt: _nextRetryAt == null && _serverDeadline == null,
           hasPendingConflicts:
               _hasPendingConflicts || _hasUnresolvedPersistedConflicts,
           hasUncertainWrites: _hasUncertainWrites,

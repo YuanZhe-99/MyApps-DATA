@@ -51,6 +51,51 @@ AutoSyncScheduler _scheduler(_Hooks h, {DateTime Function()? clock}) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test(
+    'commit bursts, resume and reconnect respect cooldown and Retry-After',
+    () {
+      FakeAsync().run((time) {
+        final events = StreamController<int>.broadcast();
+        var runs = 0;
+        final scheduler = AutoSyncScheduler(
+          localChanges: events.stream,
+          minimumInterval: const Duration(minutes: 1),
+          clock: time.getClock(DateTime.utc(2026)).now,
+          isAutoSyncActive: () async => true,
+          runSync: () async {
+            runs++;
+            return runs == 1
+                ? const AutoSyncResult(
+                    success: false,
+                    errorCategory: SyncErrorCategory.rateLimited,
+                    retryAfter: Duration(seconds: 90),
+                  )
+                : const AutoSyncResult(success: true);
+          },
+        );
+        scheduler.start();
+        time.flushMicrotasks();
+        events.add(1);
+        scheduler.notifyNetworkRestored();
+        scheduler.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        time.elapse(const Duration(seconds: 89));
+        expect(runs, 1);
+        time.elapse(const Duration(seconds: 1));
+        expect(runs, 2);
+        events.add(2);
+        time.elapse(const Duration(seconds: 59));
+        expect(runs, 2);
+        time.elapse(const Duration(seconds: 1));
+        expect(runs, 3);
+        scheduler.stop();
+        events.add(3);
+        time.elapse(const Duration(minutes: 15));
+        expect(runs, 3);
+        events.close();
+      });
+    },
+  );
+
   test('_started guard: notifySaved is ignored before start', () {
     final h = _Hooks();
     final s = _scheduler(h);
