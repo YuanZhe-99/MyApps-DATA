@@ -135,6 +135,10 @@ release.
 
 ## Verification
 
+Between edits, reuse resolved dependencies and caches. Run `flutter test --no-pub`
+on affected files with golden recording off. Remove scratch databases in teardown.
+The full verification, CI and release requirements still apply.
+
 ```bash
 flutter pub get && flutter analyze && flutter test
 ```
